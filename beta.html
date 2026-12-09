@@ -335,7 +335,9 @@ function addPano(p){
   const along = e[0]*Math.sin(h) + e[1]*Math.cos(h), lateral = Math.abs(e[0]*Math.cos(h) - e[1]*Math.sin(h));
   p.m = Math.max(0, Math.min(totalM, dist[p.i] + along));
   panos.set(p.id, p);
-  if (lateral < 30){ chain.push(p); chain.sort((a,b) => a.m - b.m); }
+  const hide = (new URLSearchParams(location.search).get('hidesv') || '').split('-').map(Number);
+  const hidden = hide.length === 2 && isFinite(hide[0]) && isFinite(hide[1]) && hide[1] > hide[0] && p.m >= hide[0] && p.m <= hide[1];
+  if (lateral < 30 && !hidden){ chain.push(p); chain.sort((a,b) => a.m - b.m); }
   return p;
 }
 // Google rate-limits lookups, so they go through a small queue (nearest first) with retries.
@@ -796,6 +798,7 @@ function frame(now){
 }
 requestAnimationFrame(frame);
 window.__rpPanos = () => [...panos.values()].map(p => [p.id.slice(0,6), p.i, Math.round(p.m), chain.includes(p), Math.round(dist[p.i])]);
+window.__rpPosAt = m => posAt(m);
 window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length, dbgW, keys: [...pubKeys].map(([k, v]) => k + '=' + (typeof v === 'number' ? 'p' : v)), flats: flats.length, near: chain.filter(p => Math.abs(p.m - mPos) < 300).map(p => [Math.round(p.m), !!p.texP, !!p.tex, p.err || '']), lastErr});
 
 // look around by dragging
