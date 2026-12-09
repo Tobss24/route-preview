@@ -281,9 +281,13 @@ function addPano(p){
 const lq = []; let lActive = 0;
 function enqueue(i, fn){ return new Promise((res, rej) => { lq.push({i, fn, res, rej}); pump(); }); }
 function pump(){
-  if (!lq.length || lActive >= 3) return;
+  if (!lq.length || lActive >= 4) return;
   const here = mPos / 12; lq.sort((a, b) => Math.abs(a.i - here) - Math.abs(b.i - here));
-  while (lActive < 3 && lq.length){ const j = lq.shift(); lActive++; j.fn().then(j.res, j.rej).finally(() => { lActive--; setTimeout(pump, 40); }); }
+  while (lActive < 4 && lq.length){
+    const j = lq.shift(); lActive++;
+    Promise.race([j.fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))])
+      .then(j.res, j.rej).finally(() => { lActive--; pump(); });
+  }
 }
 const isZero = e => /ZERO_RESULTS/.test(e && e.message || '');
 function panoFor(i){
