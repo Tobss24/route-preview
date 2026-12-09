@@ -8,7 +8,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Overpass:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
 /* Route Preview: drive any route in Google Street View before you go.
-   Free: OpenStreetMap search + OSRM routing + Google's keyless Street View embed. No API key. */
+   Free: OpenStreetMap search + OSRM routing + Street View imagery rendered in WebGL. No API key. */
 :root{--bg:#16191c;--panel:#20252a;--line:#333a41;--ink:#eef1f3;--mute:#9aa4ad;--blue:#0b5cad;--yel:#ffd200}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%}
@@ -31,8 +31,8 @@ header h1 b{background:var(--blue);padding:2px 7px;border-radius:4px;margin-righ
 
 main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 370px;min-height:0}
 #sv{position:relative;background:#000;min-height:300px;overflow:hidden}
-#sv iframe{position:absolute;left:-16%;top:-16%;width:132%;height:132%;border:0;opacity:0;transition:opacity .7s ease;transform-origin:50% 52%;will-change:transform,opacity}
-#sv iframe.on{opacity:1;z-index:1}
+#gl{position:absolute;inset:0;width:100%;height:100%;display:block;cursor:grab;touch-action:none}
+#gl:active{cursor:grabbing}
 .speed{display:grid;grid-template-columns:44px 1fr 44px;gap:8px;align-items:center}
 .speed b{text-align:center;font-size:15px;line-height:1.2}
 .speed b small{display:block;color:var(--mute);font-weight:400;font-size:13px}
@@ -88,10 +88,9 @@ details summary{cursor:pointer;font-weight:600}
 
 <main>
   <section id="sv">
-    <iframe id="fA" title="Street View" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
-    <iframe id="fB" title="Street View" allowfullscreen referrerpolicy="no-referrer-when-downgrade"></iframe>
-    <div id="loading">Loading view…</div>
-    <div id="noSv">No Street View photo at this exact spot (often private or airport roads). Play on or step forward.</div>
+    <canvas id="gl" aria-label="Street View drive-through"></canvas>
+    <div id="loading">Loading imagery…</div>
+    <div id="noSv">Estimated view from aerial imagery: no Street View photos on this stretch</div>
     <div id="svEmpty"><div><strong>Type a start and a destination</strong>Then press Preview route to drive it in Street View.<br>Postcodes, place names and full addresses all work.</div></div>
   </section>
   <aside>
@@ -110,12 +109,12 @@ details summary{cursor:pointer;font-weight:600}
     <details open><summary>Directions (click to jump)</summary><ol id="stepList"></ol></details>
     <div id="msg"></div>
     <div class="links"><a id="gmLink" href="#" target="_blank" rel="noopener">Open this route in Google Maps</a></div>
-    <div class="hint">Space = play/pause · ← → = step · − / + = speed · drag the Street View to look around · click the map to jump.</div>
+    <div class="hint">Space = play/pause · ← → = jump 25 m · − / + = speed · drag the view to look around (double-click to recentre) · click the map to jump.</div>
   </aside>
 </main>
 
 <script>
-window.addEventListener('error', e => { if (!e.filename || /^Script error/.test(e.message) || !/Route/.test(decodeURIComponent(e.filename))) return; const m = document.getElementById('msg'); if (m) m.textContent = 'Error: ' + e.message + (e.lineno ? ' (line ' + e.lineno + ')' : ''); });
+window.addEventListener('error', e => { if (!e.filename || /^Script error/.test(e.message) || e.filename.indexOf(location.origin) !== 0) return; const m = document.getElementById('msg'); if (m) m.textContent = 'Error: ' + e.message + (e.lineno ? ' (line ' + e.lineno + ')' : ''); });
 window.addEventListener('unhandledrejection', e => { const m = document.getElementById('msg'); if (m) m.textContent = 'Error: ' + (e.reason && e.reason.message || e.reason); });
 </script>
 <script>
@@ -129,8 +128,8 @@ const fmt = m => m < 400 ? Math.max(10,Math.round(m*1.0936/10)*10) + ' yd' : (m/
 const msg = t => { $('msg').textContent = t || ''; };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-let fine = [], fineD = [], pts = [], dist = [], heads = [], steps = [], totalM = 0, idx = 0;
-let playing = false, token = 0, front = $('fA'), back = $('fB'), shown = '', carLL = null, carHd = 0;
+let fine = [], fineD = [], pts = [], dist = [], heads = [], steps = [], totalM = 0, mPosUnused = 0;
+let playing = false, carLL = null, carHd = 0, routeGen = 0;
 
 // ---- Map ----
 // Self-drawn route map (no outside map library)
@@ -161,7 +160,7 @@ svg.addEventListener('click', e => {
   const r = svg.getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   const ll = [view.y0 - y/view.k, view.x0 + x/(view.k*view.c)];
   let best = 0, bd = Infinity; pts.forEach((p,i)=>{ const d = hav(p,ll); if (d < bd){ bd = d; best = i; } });
-  stop(); go(best);
+  stop(); seek(dist[best]);
 });
 $('zoomBtn').onclick = () => { closeUp = !closeUp; $('zoomBtn').textContent = closeUp ? 'Whole route' : 'Close-up'; drawMap(); };
 new ResizeObserver(drawMap).observe(svg);
@@ -222,23 +221,23 @@ async function plan(){
     [...$('stepList').children].forEach((li,i) => { li.textContent = steps[i].text + ' '; const sp = document.createElement('span'); sp.textContent = fmt(steps[i].start); li.appendChild(sp); li.onclick = () => jumpToStep(i); });
     $('gmLink').href = 'https://www.google.com/maps/dir/?api=1&travelmode=driving&origin=' + encodeURIComponent(o) + '&destination=' + encodeURIComponent(d);
     try { const u = new URL(location.href); u.searchParams.set('from',o); u.searchParams.set('to',d); history.replaceState(null,'',u); } catch(e){}
-    resample(); $('svEmpty').style.display = 'none'; shown = '';
-    await go(0);
+    resample(); $('svEmpty').style.display = 'none';
+    seek(0);
   } catch(e){ msg(e.message || 'Something went wrong finding the route. Check your internet connection.'); }
   $('goBtn').disabled = false; $('goBtn').textContent = 'Preview route';
 }
 
 function resample(){
   pts = []; dist = []; let last = -1e9;
-  for (let i = 0; i < fine.length; i++){ const m = fineD[i]; if (m - last >= 12 || i === fine.length - 1){ pts.push(fine[i]); dist.push(m); last = m; } }
+  for (let i = 0; i < fine.length; i++){ const m = fineD[i]; pts.push(fine[i]); dist.push(m); }   // every 10 m
   // heading: look ~30 m ahead on the fine path
   heads = pts.map((p,k) => { const m = dist[k]; let j = fineD.findIndex(x => x >= m + 30); if (j < 0) { j = fine.length - 1; return bearing(fine[Math.max(0,j-3)], fine[j]); } return bearing(p, fine[j]); });
   $('scrub').max = pts.length - 1;
-  cache.clear(); curPano = null; lastList = -1;
+  routeGen++; cache.clear(); resolved.clear(); for (const p of panos.values()) if (p.tex && gl) gl.deleteTexture(p.tex); panos.clear(); chain = []; lastList = -1;
 }
 
 function stepAt(m){ let k = 0; for (let i = 0; i < steps.length; i++) if (steps[i].start <= m + 5) k = i; return k; }
-function jumpToStep(i){ const t = Math.max(0, steps[i].start - 250); let j = 0; while (j < dist.length-1 && dist[j] < t) j++; stop(); go(j); }
+function jumpToStep(i){ seek(steps[i].start - 150); }
 
 function posAt(m){
   let lo = 0, hi = fineD.length - 1; while (lo < hi){ const mid = (lo + hi) >> 1; if (fineD[mid] < m) lo = mid + 1; else hi = mid; }
@@ -246,11 +245,10 @@ function posAt(m){
   let k = j; while (k < fineD.length - 1 && fineD[k] < m + 25) k++;
   const ll = lerp(a, b, t); return {ll, hd: k > j ? bearing(ll, fine[k]) : bearing(a, b)};
 }
-function updateUI(i){ updateAt(dist[i]); }
 let lastList = -1;
 function updateAt(m){
   const pp = posAt(m); carLL = pp.ll; carHd = pp.hd;
-  $('scrub').value = Math.round(m / 12);
+  $('scrub').value = Math.round(m / 10);
   $('done').textContent = fmt(m); $('left').textContent = fmt(totalM - m);
   drawMap();
   const k = stepAt(m), nx = steps[k+1];
@@ -260,140 +258,289 @@ function updateAt(m){
   else { $('signLbl').textContent = 'Final stretch'; $('instr').textContent = 'Arrive at destination'; $('instrDist').textContent = 'in ' + fmt(totalM - m); $('nextInstr').textContent = ''; }
 }
 
-// ---- Find the nearest real Street View photo (Google's lookup works without a key) ----
-let svc = null, cache = new Map(), curPano = null;
+// ---- Street View photo lookup (Google's lookup works without a key) ----
+let svc = null, cache = new Map(), resolved = new Set();
 const svReady = new Promise(res => {
   window.__rpSV = () => { try { svc = new google.maps.StreetViewService(); } catch(e){} res(); };
   const s = document.createElement('script');
   s.src = 'https://maps.googleapis.com/maps/api/js?v=weekly&callback=__rpSV';
-  s.onerror = () => res(); document.head.appendChild(s); setTimeout(res, 8000);
+  s.onerror = () => res(); document.head.appendChild(s); setTimeout(res, 10000);
 });
+const panos = new Map(); let chain = [];
+function enu(o, ll){ const c = Math.cos(rad(o[0])); return [rad(ll[1]-o[1])*c*R, rad(ll[0]-o[0])*R]; }
+function addPano(p){
+  if (panos.has(p.id)) return panos.get(p.id);
+  const e = enu(pts[p.i], p.ll), h = rad(heads[p.i]);
+  const along = e[0]*Math.sin(h) + e[1]*Math.cos(h), lateral = Math.abs(e[0]*Math.cos(h) - e[1]*Math.sin(h));
+  p.m = Math.max(0, Math.min(totalM, dist[p.i] + along));
+  panos.set(p.id, p);
+  if (lateral < 30){ chain.push(p); chain.sort((a,b) => a.m - b.m); }
+  return p;
+}
+// Google rate-limits lookups, so they go through a small queue (nearest first) with retries.
+const lq = []; let lActive = 0;
+function enqueue(i, fn){ return new Promise((res, rej) => { lq.push({i, fn, res, rej}); pump(); }); }
+function pump(){
+  if (!lq.length || lActive >= 4) return;
+  const here = mPos / 10; lq.sort((a, b) => Math.abs(a.i - here) - Math.abs(b.i - here));
+  while (lActive < 4 && lq.length){
+    const j = lq.shift(); lActive++;
+    Promise.race([j.fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))])
+      .then(j.res, j.rej).finally(() => { lActive--; pump(); });
+  }
+}
+const isZero = e => /ZERO_RESULTS/.test(e && e.message || '');
 function panoFor(i){
   if (cache.has(i)) return cache.get(i);
-  const p = svReady.then(() => {
-    if (!svc) return {id:'pt'+i, ll:pts[i]};           // lookup unavailable: use the route point itself
-    return svc.getPanorama({location:{lat:pts[i][0], lng:pts[i][1]}, radius:50, source:google.maps.StreetViewSource.OUTDOOR, preference:google.maps.StreetViewPreference.NEAREST})
-      .then(r => { const l = r.data.location; return {id:l.pano, ll:[l.latLng.lat(), l.latLng.lng()]}; })
-      .catch(e => /ZERO_RESULTS/.test(e && e.message || '') ? null : {id:'pt'+i, ll:pts[i]});
-  });
+  const gen = routeGen;
+  const look = r => enqueue(i, () => svc.getPanorama({location:{lat:pts[i][0], lng:pts[i][1]}, radius:r, source:google.maps.StreetViewSource.OUTDOOR, preference:google.maps.StreetViewPreference.NEAREST}));
+  const p = svReady.then(async () => {
+    if (!svc) return null;
+    let r = null;
+    for (let attempt = 0; attempt < 6 && !r; attempt++){
+      if (gen !== routeGen) return null;
+      try { r = await look(35); }
+      catch(e){
+        if (isZero(e)){ try { r = await look(120); } catch(e2){ if (isZero(e2)) return null; } }   // wider search = best guess for gaps
+      }
+      if (!r) await sleep(300 * (attempt + 1));
+    }
+    if (!r || gen !== routeGen) return null;
+    const d = r.data, l = d.location, t = d.tiles;
+    if (!t || !t.worldSize) return null;
+    return addPano({id:l.pano, ll:[l.latLng.lat(), l.latLng.lng()], ch:t.centerHeading || 0, ws:t.worldSize.width, i});
+  }).catch(() => null).finally(() => { if (gen === routeGen) resolved.add(i); });
   cache.set(i, p); return p;
 }
 
+// ---- WebGL renderer ----
+// Each frame is rebuilt from the two nearest 360° photos. Every screen pixel is cast into a simple
+// 3D model of the street (ground plane + building walls either side + distant horizon), and that
+// 3D point is looked up in both photos and blended by distance. This gives real forward motion with
+// parallax instead of a slideshow, and a best-guess view across gaps with no photos.
+const glc = $('gl');
+const gl = glc.getContext('webgl', {antialias:false, alpha:false, preserveDrawingBuffer:false});
+let prog = null, U = {};
+if (!gl) msg('Your browser has WebGL turned off, so the video view cannot run.');
+else {
+  const vs = `attribute vec2 p; varying vec2 vUv; void main(){ vUv = p*0.5+0.5; gl_Position = vec4(p,0.0,1.0); }`;
+  const fs = `precision highp float;
+  varying vec2 vUv;
+  uniform sampler2D tA, tB, tS; uniform float chA, chB, yaw, pitch, fovY, aspect, w, wall, camH, okA, okB, sOk, satW, sScale;
+  uniform vec3 pA, pB; uniform vec2 sOff;
+  const float PI = 3.14159265;
+  vec4 samp(sampler2D tx, float ch, vec3 d){
+    float hd = atan(d.x, d.y);
+    float el = atan(d.z, length(d.xy));
+    float u = fract(0.5 + (hd - radians(ch)) / (2.0*PI));
+    return texture2D(tx, vec2(u, 0.5 - el/PI));
+  }
+  void main(){
+    vec2 q = vUv*2.0 - 1.0; float ty = tan(fovY*0.5);
+    vec3 rc = normalize(vec3(q.x*ty*aspect, 1.0, q.y*ty));
+    float cp = cos(pitch), sp = sin(pitch);
+    rc = vec3(rc.x, rc.y*cp - rc.z*sp, rc.y*sp + rc.z*cp);
+    float cy = cos(yaw), sy = sin(yaw);
+    vec3 r = vec3(rc.x*cy + rc.y*sy, -rc.x*sy + rc.y*cy, rc.z);
+    float tmax = 300.0, t = tmax;
+    if (r.z < -0.0005) t = min(t, camH / -r.z);
+    float lat = dot(r.xy, vec2(-cy, sy));
+    if (abs(lat) > 0.0005) t = min(t, wall / abs(lat));
+    vec3 P = r * t;
+    bool far = t >= tmax;
+    vec4 a = samp(tA, chA, far ? r : P - pA);
+    vec4 b = samp(tB, chB, far ? r : P - pB);
+    float ab = a.a * okA, bb = b.a * okB;
+    float wb = w;
+    if (bb < 0.5) wb = 0.0;
+    if (ab < 0.5) wb = 1.0;
+    vec3 col = mix(a.rgb, b.rgb, wb);
+    // best-guess view: aerial photo laid on the ground in perspective, under a sky
+    vec3 est = mix(vec3(0.80,0.85,0.90), vec3(0.42,0.58,0.80), clamp(r.z * 2.5, 0.0, 1.0));
+    if (r.z < -0.0005){
+      vec3 G = r * (camH / -r.z);
+      vec2 su = sOff + vec2(G.x, -G.y) * sScale;
+      vec4 sv = texture2D(tS, su);
+      bool inside = su.x > 0.0 && su.y > 0.0 && su.x < 1.0 && su.y < 1.0;
+      vec3 g = (inside && sv.a > 0.5 && sOk > 0.5) ? sv.rgb : vec3(0.42, 0.44, 0.40);
+      est = mix(g, vec3(0.78, 0.82, 0.86), clamp(length(G.xy) / 450.0, 0.0, 1.0) * 0.75);
+    }
+    float ws = satW;
+    if (ab < 0.5 && bb < 0.5) ws = 1.0;
+    col = mix(col, est, ws);
+    gl_FragColor = vec4(col, 1.0);
+  }`;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+  prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog); gl.useProgram(prog);
+  const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  ['tA','tB','tS','chA','chB','yaw','pitch','fovY','aspect','w','wall','camH','okA','okB','pA','pB','sOk','satW','sScale','sOff'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  gl.uniform1i(U.tA, 0); gl.uniform1i(U.tB, 1); gl.uniform1i(U.tS, 2);
+}
+const blank = gl ? (() => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,0])); return t; })() : null;
+function makeTex(cv){
+  const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  return t;
+}
+const maxTex = gl ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : 4096;
+let loadingNow = 0, lastErr = '';
+function loadTex(p){
+  if (p.texP || !gl) return p.texP;
+  const z = (SPEEDS[spIdx][0] >= 40 || maxTex < 4096) ? 2 : 3;
+  const W = Math.round(p.ws / 2**(5 - z)), H = W / 2, ts = 512;
+  const nx = Math.ceil(W / ts), ny = Math.ceil(H / ts);
+  const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx = cv.getContext('2d');
+  const hd = posAt(p.m).hd, cols = new Set(), rows = [];
+  for (let a = -80; a <= 80; a += 8){ let u = 0.5 + (hd + a - p.ch) / 360; u -= Math.floor(u); cols.add(Math.min(nx - 1, Math.floor(u * W / ts))); }
+  for (let y = 0; y < ny; y++){ const v0 = y*ts/H, v1 = (y+1)*ts/H; if (v1 > 0.27 && v0 < 0.72) rows.push(y); }
+  loadingNow++;
+  const jobs = [];
+  for (const x of cols) for (const y of rows) jobs.push(new Promise(res => {
+    const im = new Image(); im.crossOrigin = 'anonymous';
+    im.onload = () => { cx.drawImage(im, x*ts, y*ts); res(); }; im.onerror = () => res();
+    im.src = `https://streetviewpixels-pa.googleapis.com/v1/tile?cb_client=maps_sv.tactile&panoid=${encodeURIComponent(p.id)}&x=${x}&y=${y}&zoom=${z}&nbt=1&fover=2`;
+  }));
+  p.texP = Promise.all(jobs).then(() => { loadingNow--; if (p.dropped) return p; try { p.tex = makeTex(cv); } catch(e){ p.err = String(e); lastErr = String(e); } return p; });
+  return p.texP;
+}
+function dropTex(p){ if (p.tex){ gl.deleteTexture(p.tex); } p.tex = null; p.texP = null; p.dropped = false; }
 
-// ---- Video-style playback ----
-// Each Street View photo is preloaded in a hidden layer; the visible one slowly pushes in
-// (forward motion) for as long as it takes to travel to the next photo at the chosen speed,
-// then the two dissolve into each other.
+// ---- Aerial imagery for best-guess views where Street View has no photos ----
+const sat = {tex:null, X0:0, Y0:0, z:18, W:2048, busy:false};
+function merc(ll, z){ const n = 256 * 2**z, sn = Math.sin(rad(ll[0])); return [(ll[1] + 180) / 360 * n, (0.5 - Math.log((1 + sn) / (1 - sn)) / (4 * Math.PI)) * n]; }
+function ensureSat(ll){
+  if (!gl) return;
+  const [px, py] = merc(ll, sat.z);
+  if (sat.tex && Math.abs(px - (sat.X0 + sat.W/2)) < sat.W * 0.22 && Math.abs(py - (sat.Y0 + sat.W/2)) < sat.W * 0.22) return;
+  if (sat.busy) return; sat.busy = true;
+  const tx0 = Math.floor(px / 256) - 4, ty0 = Math.floor(py / 256) - 4;
+  const cv = document.createElement('canvas'); cv.width = cv.height = sat.W; const g = cv.getContext('2d'); const jobs = [];
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) jobs.push(new Promise(res => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => { g.drawImage(im, i*256, j*256); res(); }; im.onerror = () => res(); im.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${sat.z}/${ty0 + j}/${tx0 + i}`; }));
+  Promise.all(jobs).then(() => { const old = sat.tex; sat.tex = makeTex(cv); if (old) gl.deleteTexture(old); sat.X0 = tx0 * 256; sat.Y0 = ty0 * 256; sat.busy = false; });
+}
+
+// ---- Playback state ----
 const SPEEDS = [[3,'Walking'],[6,'Jogging'],[10,'Cycling'],[15,'Fast cycling'],[20,'20 mph zone'],[30,'Town driving'],[40,'Main road'],[60,'A-road'],[70,'Motorway']];
 let spIdx = 2;
-try { const v = +localStorage.getItem('rp_speed'); if (v >= 0 && v < SPEEDS.length && localStorage.getItem('rp_speed') !== null) spIdx = v; } catch(e){}
-function showSpeed(){ $('spd').innerHTML = ''; $('spd').append(SPEEDS[spIdx][0] + ' mph'); const sm = document.createElement('small'); sm.textContent = SPEEDS[spIdx][1]; $('spd').append(sm); try { localStorage.setItem('rp_speed', spIdx); } catch(e){} }
+try { const v = localStorage.getItem('rp_speed'); if (v !== null && +v >= 0 && +v < SPEEDS.length) spIdx = +v; } catch(e){}
+function showSpeed(){ $('spd').textContent = SPEEDS[spIdx][0] + ' mph'; const sm = document.createElement('small'); sm.textContent = SPEEDS[spIdx][1]; $('spd').append(sm); try { localStorage.setItem('rp_speed', spIdx); } catch(e){} }
 showSpeed();
 $('slower').onclick = () => { spIdx = Math.max(0, spIdx - 1); showSpeed(); };
 $('faster').onclick = () => { spIdx = Math.min(SPEEDS.length - 1, spIdx + 1); showSpeed(); };
 function nearTurn(m){ const k = stepAt(m), nx = steps[k+1]; return !!nx && nx.type !== 'arrive' && nx.start - m < 120; }
 function speedMS(m){ let v = SPEEDS[spIdx][0] * 0.44704; if ($('slowJn').checked && nearTurn(m) && v > 4) v = Math.max(4, v * 0.55); return v; }
 
-function svUrl(p, h){ return 'https://maps.google.com/maps?q=&layer=c&cbll=' + p[0].toFixed(6) + ',' + p[1].toFixed(6) + '&cbp=11,' + h.toFixed(0) + ',0,0,2&output=svembed'; }
-function setZoom(f, z, ms){ f.style.transition = ms ? `opacity .7s ease, transform ${ms}ms linear` : 'opacity .7s ease'; f.style.transform = `scale(${z})`; }
-let loadP = null;
-function loadInto(f, url){
-  loadP = new Promise(res => { let done = false; const fin = () => { if (!done){ done = true; res(); } }; f.onload = () => setTimeout(fin, 350); setTimeout(fin, 7000); });
-  f.src = url; return loadP;
-}
-function swapLayers(){
-  setZoom(back, 1, 0);
-  back.classList.add('on'); front.classList.remove('on');
-  const old = front; [front, back] = [back, front];
-  setTimeout(() => { if (old === back) setZoom(old, 1, 0); }, 750);
-}
-
-// Show a single view straight away (stepping, seeking, start of route)
-let showTok = 0;
-async function go(i){
-  if (!pts.length) return;
-  const my = ++showTok;
-  idx = Math.max(0, Math.min(pts.length-1, i));
-  updateUI(idx);
-  for (let j = 1; j <= 12; j++) if (idx + j < pts.length) panoFor(idx + j);
-  let info = await panoFor(idx);
-  if (my !== showTok) return;
-  if (!info){ $('noSv').style.display = 'block'; return; }
-  $('noSv').style.display = 'none';
-  if (info.id === curPano) return;
-  curPano = info.id; $('loading').style.display = 'block';
-  await loadInto(back, svUrl(info.ll, heads[idx]));
-  if (my !== showTok) return;
-  $('loading').style.display = 'none'; swapLayers();
-}
-
-// next photo at least minGap metres ahead that differs from the current one
-async function findNext(i, minGap, t){
-  for (let j = i + 1; j < pts.length; j++){
-    for (let k = j; k < Math.min(pts.length, j + 25); k++) panoFor(k);
-    if (dist[j] - dist[i] < minGap && j < pts.length - 1) continue;
-    const info = await panoFor(j);
-    if (t !== token) return null;
-    if (info && info.id !== curPano) return {j, info};
+let mPos = 0, curV = 0, camHd = null, lookYaw = 0, lookPitch = 0, dragging = false, lastT = 0, lastUI = 0, waitSince = 0;
+function seek(m){ mPos = Math.max(0, Math.min(totalM, m)); camHd = null; curV = 0; ensureAhead(mPos, 0); updateAt(mPos); }
+function lookedUp(m0, m1){ for (let i = Math.max(0, Math.floor(m0/10)); i <= Math.min(pts.length - 1, Math.ceil(m1/10)); i++) if (!resolved.has(i)) return false; return true; }
+function ensureAhead(m, v){
+  const i0 = Math.max(0, Math.floor(m / 10) - 3), i1 = Math.min(pts.length - 1, Math.ceil((m + 400 + v * 15) / 10));
+  for (let i = i0; i <= i1; i++) panoFor(i);
+  const hi = m + Math.max(90, v * 7), lo = m - 40;
+  let busy = loadingNow; const use = new Set(usable());
+  for (const p of chain){
+    if (!use.has(p)){ if (p.texP && p.m < m - 80) { if (p.tex) dropTex(p); else p.dropped = true; } continue; }
+    if (p.m >= lo && p.m <= hi){ if (!p.texP && busy < 5){ try { loadTex(p); } catch(e){ p.err = String(e); lastErr = String(e); } busy++; } }
+    else if ((p.m < m - 80 || p.m > m + 900) && p.texP){ if (p.tex) dropTex(p); else p.dropped = true; }
   }
-  return null;
 }
-
-function animate(m0, m1, ms, t){
-  return new Promise(res => {
-    const t0 = performance.now();
-    const tick = now => {
-      if (t !== token) return res();
-      const f = Math.min(1, (now - t0) / ms);
-      updateAt(m0 + (m1 - m0) * f);
-      if (f < 1) requestAnimationFrame(tick); else res();
-    };
-    requestAnimationFrame(tick);
-  });
+let useList = [], useKey = '';
+function usable(){
+  const gap = Math.max(6, SPEEDS[spIdx][0] * 0.44704 * 0.55), key = chain.length + ':' + gap;
+  if (key !== useKey){ useKey = key; useList = []; let last = -1e9; for (const p of chain) if (p.m - last >= gap){ useList.push(p); last = p.m; } }
+  return useList;
 }
+function pair(m){
+  const chain = usable();
+  if (!chain.length) return [null, null];
+  let lo = 0, hi = chain.length; while (lo < hi){ const mid = (lo + hi) >> 1; if (chain[mid].m <= m) lo = mid + 1; else hi = mid; }
+  const B = chain[Math.min(lo, chain.length - 1)], A = chain[Math.max(0, lo - 1)];
+  return [A, B];
+}
+function angDiff(a, b){ return ((b - a + 540) % 360) - 180; }
 
-async function loop(t){
-  $('noSv').style.display = 'none';
-  if (!curPano){ await go(idx); }
-  while (playing && t === token && idx < pts.length - 1){
-    const i = idx, v = speedMS(dist[i]);
-    const nx = await findNext(i, v * 1.2, t);           // keep at least ~1.2 s per photo so it can load
-    if (t !== token) return;
-    if (!nx) break;
-    const dm = dist[nx.j] - dist[i];
-    if (!curPano || dm > 90){                            // no photos for a stretch: jump to the next one
-      updateUI(nx.j); $('loading').style.display = 'block';
-      await loadInto(back, svUrl(nx.info.ll, heads[nx.j]));
-      if (t !== token) return;
-      $('loading').style.display = 'none'; $('noSv').style.display = 'none';
-      swapLayers(); idx = nx.j; curPano = nx.info.id; continue;
-    }
-    const ms = Math.max(1200, dm / v * 1000);
-    const ready = loadInto(back, svUrl(nx.info.ll, heads[nx.j]));
-    setZoom(front, 1 + Math.min(0.22, dm / 70), ms);    // push forward while travelling
-    await animate(dist[i], dist[nx.j], ms, t);
-    if (t !== token) return;
-    const slow = setTimeout(() => $('loading').style.display = 'block', 400);
-    await ready; clearTimeout(slow); $('loading').style.display = 'none';
-    if (t !== token) return;
-    swapLayers(); idx = nx.j; curPano = nx.info.id; $('noSv').style.display = 'none';
+function resize(){ const d = Math.min(1.5, window.devicePixelRatio || 1); const w = Math.round(glc.clientWidth * d), h = Math.round(glc.clientHeight * d); if (glc.width !== w || glc.height !== h){ glc.width = w; glc.height = h; } }
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.25, lastT ? (now - lastT) / 1000 : 0); lastT = now;
+  if (!gl || !fine.length || !pts.length) return;
+  resize();
+  let [A, B] = pair(mPos);
+  // --- advance the camera (smooth acceleration, waits only if data truly isn't there yet)
+  const target = playing ? speedMS(mPos) : 0;
+  let waiting = false;
+  if (playing){
+    const needOk = lookedUp(mPos, mPos + 60);
+    const bReady = !B || B.tex || B.m > mPos + 25;
+    const aReady = !A || A.tex || !B || B.tex;
+    if (!needOk || !bReady || !aReady) waiting = true;
   }
-  if (t === token) stop();
+  curV += ((waiting ? 0 : target) - curV) * Math.min(1, dt * (waiting ? 6 : 1.8));
+  if (playing){
+    mPos = Math.min(totalM, mPos + curV * dt);
+    if (mPos >= totalM - 0.5){ stop(); }
+  }
+  waitSince = waiting ? (waitSince || now) : 0;
+  $('loading').style.display = waitSince && now - waitSince > 350 ? 'block' : 'none';
+  if (now - lastUI > 120 || !playing){ ensureAhead(mPos, curV); }
+  [A, B] = pair(mPos);
+  // --- camera pose
+  const pp = posAt(mPos);
+  if (camHd === null) camHd = pp.hd;
+  camHd = (camHd + angDiff(camHd, pp.hd) * Math.min(1, dt * 2.5) + 360) % 360;
+  if (!dragging){ lookYaw *= Math.pow(playing ? 0.35 : 1, dt); lookPitch *= Math.pow(playing ? 0.35 : 1, dt); }
+  const W = glc.width, H = glc.height, aspect = W / H;
+  let fovY = rad(62); if (aspect < 1.2) fovY = 2 * Math.atan(Math.tan(rad(75) / 2) / aspect);
+  gl.viewport(0, 0, W, H);
+  const cam = pp.ll;
+  const ea = A ? enu(cam, A.ll) : [0,0], eb = B ? enu(cam, B.ll) : [0,0];
+  const near = Math.min(A ? Math.hypot(ea[0], ea[1]) : 1e9, B ? Math.hypot(eb[0], eb[1]) : 1e9);
+  const satW = Math.min(1, Math.max(0, (near - 18) / 27));
+  if (near > 12 || !B || B.m - mPos > 40) ensureSat(cam);
+  const [cpx, cpy] = merc(cam, sat.z), mpp = 156543.03392 * Math.cos(rad(cam[0])) / 2**sat.z;
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, sat.tex || blank);
+  gl.uniform1f(U.sOk, sat.tex ? 1 : 0); gl.uniform1f(U.satW, satW);
+  gl.uniform2f(U.sOff, (cpx - sat.X0) / sat.W, (cpy - sat.Y0) / sat.W); gl.uniform1f(U.sScale, 1 / (mpp * sat.W));
+  let w = 0;
+  if (A && B && A !== B){ w = Math.min(1, Math.max(0, (mPos - A.m) / Math.max(0.5, B.m - A.m))); }
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, (A && A.tex) || blank);
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, (B && B.tex) || blank);
+  gl.uniform1f(U.chA, A ? A.ch : 0); gl.uniform1f(U.chB, B ? B.ch : 0);
+  gl.uniform1f(U.okA, A && A.tex ? 1 : 0); gl.uniform1f(U.okB, B && B.tex ? 1 : 0);
+  gl.uniform3f(U.pA, ea[0], ea[1], 0); gl.uniform3f(U.pB, eb[0], eb[1], 0);
+  gl.uniform1f(U.yaw, rad(camHd + lookYaw)); gl.uniform1f(U.pitch, rad(-4 + lookPitch));
+  gl.uniform1f(U.fovY, fovY); gl.uniform1f(U.aspect, aspect); gl.uniform1f(U.w, w);
+  gl.uniform1f(U.wall, SPEEDS[spIdx][0] >= 40 ? 14 : 9); gl.uniform1f(U.camH, 2.5);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+  $('noSv').style.display = near > 40 ? 'block' : 'none';
+  if (now - lastUI > 120){ lastUI = now; updateAt(mPos); }
 }
-function start(){ if (!pts.length) return; if (idx >= pts.length-1){ idx = 0; curPano = null; } playing = true; token++; showTok++; $('play').textContent = 'Pause'; loop(token); }
-function stop(){ playing = false; token++; $('play').textContent = 'Play'; $('loading').style.display = 'none'; }
+requestAnimationFrame(frame);
+window.__rpPanos = () => [...panos.values()].map(p => [p.id.slice(0,6), p.i, Math.round(p.m), chain.includes(p), Math.round(dist[p.i])]);
+window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length, near: chain.filter(p => Math.abs(p.m - mPos) < 300).map(p => [Math.round(p.m), !!p.texP, !!p.tex, p.err || '']), lastErr});
 
+// look around by dragging
+glc.addEventListener('pointerdown', e => { dragging = true; glc.setPointerCapture(e.pointerId); });
+glc.addEventListener('pointermove', e => { if (!dragging) return; lookYaw -= e.movementX * 0.15; lookPitch = Math.max(-40, Math.min(40, lookPitch + e.movementY * 0.15)); });
+glc.addEventListener('pointerup', () => { dragging = false; });
+glc.addEventListener('dblclick', () => { lookYaw = 0; lookPitch = 0; });
+
+function start(){ if (!pts.length) return; if (mPos >= totalM - 1) seek(0); playing = true; $('play').textContent = 'Pause'; }
+function stop(){ playing = false; $('play').textContent = 'Play'; }
 $('play').onclick = () => playing ? stop() : start();
-$('fwd').onclick = () => { stop(); go(idx+1); };
-$('back').onclick = () => { stop(); go(idx-1); };
-$('scrub').oninput = e => { stop(); go(+e.target.value); };
+$('fwd').onclick = () => seek(mPos + 25);
+$('back').onclick = () => seek(mPos - 25);
+$('scrub').oninput = e => seek(+e.target.value * 10);
 $('goBtn').onclick = plan;
 ['from','to'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') plan(); }));
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT') return;
   if (e.code === 'Space'){ e.preventDefault(); playing ? stop() : start(); }
-  else if (e.key === 'ArrowRight'){ stop(); go(idx+1); }
-  else if (e.key === 'ArrowLeft'){ stop(); go(idx-1); }
+  else if (e.key === 'ArrowRight'){ seek(mPos + 25); }
+  else if (e.key === 'ArrowLeft'){ seek(mPos - 25); }
   else if (e.key === '+' || e.key === '='){ $('faster').click(); }
   else if (e.key === '-'){ $('slower').click(); }
 });
