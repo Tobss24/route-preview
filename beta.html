@@ -811,6 +811,7 @@ $('back').onclick = () => seek(mPos - 25);
 $('scrub').oninput = e => seek(+e.target.value * 10);
 $('goBtn').onclick = plan;
 function showMly(){ const t = mlyToken(); $('mlyState').textContent = t ? 'Mapillary photos: on (token saved in this browser).' : 'Mapillary photos: off. Wikimedia Commons photos are still used.'; $('srcBox').open = !t; }
+window.addEventListener('message', e => { if (e.origin !== 'https://www.mapillary.com') return; const t = e.data && e.data.rpMly; if (typeof t !== 'string' || !/^MLY\|\d+\|[A-Za-z0-9]+$/.test(t)) return; try { localStorage.setItem('rp_mly', t); } catch(err){} pubKeys.clear(); showMly(); try { e.source.postMessage({rpMlyOk: true}, e.origin); } catch(err){} });
 $('mlySave').onclick = () => { const v = $('mlyTok').value.trim(); if (v && !/^MLY\|\d+\|[A-Za-z0-9]+$/.test(v)){ $('mlyState').textContent = 'That does not look like a Mapillary client token (MLY|…|…).'; return; } try { v ? localStorage.setItem('rp_mly', v) : localStorage.removeItem('rp_mly'); } catch(e){} $('mlyTok').value = ''; pubKeys.clear(); showMly(); };
 showMly();
 // Phone layout: sign over the video, controls in a bar along its bottom edge
