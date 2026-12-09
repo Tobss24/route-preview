@@ -229,7 +229,7 @@ async function plan(){
 
 function resample(){
   pts = []; dist = []; let last = -1e9;
-  for (let i = 0; i < fine.length; i++){ const m = fineD[i]; if (m - last >= 12 || i === fine.length - 1){ pts.push(fine[i]); dist.push(m); last = m; } }
+  for (let i = 0; i < fine.length; i++){ const m = fineD[i]; pts.push(fine[i]); dist.push(m); }   // every 10 m
   // heading: look ~30 m ahead on the fine path
   heads = pts.map((p,k) => { const m = dist[k]; let j = fineD.findIndex(x => x >= m + 30); if (j < 0) { j = fine.length - 1; return bearing(fine[Math.max(0,j-3)], fine[j]); } return bearing(p, fine[j]); });
   $('scrub').max = pts.length - 1;
@@ -248,7 +248,7 @@ function posAt(m){
 let lastList = -1;
 function updateAt(m){
   const pp = posAt(m); carLL = pp.ll; carHd = pp.hd;
-  $('scrub').value = Math.round(m / 12);
+  $('scrub').value = Math.round(m / 10);
   $('done').textContent = fmt(m); $('left').textContent = fmt(totalM - m);
   drawMap();
   const k = stepAt(m), nx = steps[k+1];
@@ -282,7 +282,7 @@ const lq = []; let lActive = 0;
 function enqueue(i, fn){ return new Promise((res, rej) => { lq.push({i, fn, res, rej}); pump(); }); }
 function pump(){
   if (!lq.length || lActive >= 4) return;
-  const here = mPos / 12; lq.sort((a, b) => Math.abs(a.i - here) - Math.abs(b.i - here));
+  const here = mPos / 10; lq.sort((a, b) => Math.abs(a.i - here) - Math.abs(b.i - here));
   while (lActive < 4 && lq.length){
     const j = lq.shift(); lActive++;
     Promise.race([j.fn(), new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 5000))])
@@ -409,9 +409,9 @@ function speedMS(m){ let v = SPEEDS[spIdx][0] * 0.44704; if ($('slowJn').checked
 
 let mPos = 0, curV = 0, camHd = null, lookYaw = 0, lookPitch = 0, dragging = false, lastT = 0, lastUI = 0, waitSince = 0;
 function seek(m){ mPos = Math.max(0, Math.min(totalM, m)); camHd = null; curV = 0; ensureAhead(mPos, 0); updateAt(mPos); }
-function lookedUp(m0, m1){ for (let i = Math.max(0, Math.floor(m0/12)); i <= Math.min(pts.length - 1, Math.ceil(m1/12)); i++) if (!resolved.has(i)) return false; return true; }
+function lookedUp(m0, m1){ for (let i = Math.max(0, Math.floor(m0/10)); i <= Math.min(pts.length - 1, Math.ceil(m1/10)); i++) if (!resolved.has(i)) return false; return true; }
 function ensureAhead(m, v){
-  const i0 = Math.max(0, Math.floor(m / 12) - 3), i1 = Math.min(pts.length - 1, Math.ceil((m + 500 + v * 15) / 12));
+  const i0 = Math.max(0, Math.floor(m / 10) - 3), i1 = Math.min(pts.length - 1, Math.ceil((m + 400 + v * 15) / 10));
   for (let i = i0; i <= i1; i++) panoFor(i);
   const hi = m + Math.max(90, v * 7), lo = m - 40;
   let busy = loadingNow; const use = new Set(usable());
@@ -501,7 +501,7 @@ function stop(){ playing = false; $('play').textContent = 'Play'; }
 $('play').onclick = () => playing ? stop() : start();
 $('fwd').onclick = () => seek(mPos + 25);
 $('back').onclick = () => seek(mPos - 25);
-$('scrub').oninput = e => seek(+e.target.value * 12);
+$('scrub').oninput = e => seek(+e.target.value * 10);
 $('goBtn').onclick = plan;
 ['from','to'].forEach(id => $(id).addEventListener('keydown', e => { if (e.key === 'Enter') plan(); }));
 document.addEventListener('keydown', e => {
