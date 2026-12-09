@@ -354,7 +354,7 @@ function makeTex(cv){
   return t;
 }
 const maxTex = gl ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : 4096;
-let loadingNow = 0;
+let loadingNow = 0, lastErr = '';
 function loadTex(p){
   if (p.texP || !gl) return p.texP;
   const z = (SPEEDS[spIdx][0] >= 40 || maxTex < 4096) ? 2 : 3;
@@ -371,7 +371,7 @@ function loadTex(p){
     im.onload = () => { cx.drawImage(im, x*ts, y*ts); res(); }; im.onerror = () => res();
     im.src = `https://streetviewpixels-pa.googleapis.com/v1/tile?cb_client=maps_sv.tactile&panoid=${encodeURIComponent(p.id)}&x=${x}&y=${y}&zoom=${z}&nbt=1&fover=2`;
   }));
-  p.texP = Promise.all(jobs).then(() => { loadingNow--; if (p.dropped) return p; p.tex = makeTex(cv); return p; });
+  p.texP = Promise.all(jobs).then(() => { loadingNow--; if (p.dropped) return p; try { p.tex = makeTex(cv); } catch(e){ p.err = String(e); lastErr = String(e); } return p; });
   return p.texP;
 }
 function dropTex(p){ if (p.tex){ gl.deleteTexture(p.tex); } p.tex = null; p.texP = null; p.dropped = false; }
@@ -391,12 +391,12 @@ let mPos = 0, curV = 0, camHd = null, lookYaw = 0, lookPitch = 0, dragging = fal
 function seek(m){ mPos = Math.max(0, Math.min(totalM, m)); camHd = null; curV = 0; ensureAhead(mPos, 0); updateAt(mPos); }
 function lookedUp(m0, m1){ for (let i = Math.max(0, Math.floor(m0/12)); i <= Math.min(pts.length - 1, Math.ceil(m1/12)); i++) if (!resolved.has(i)) return false; return true; }
 function ensureAhead(m, v){
-  const i0 = Math.max(0, Math.floor(m / 12) - 3), i1 = Math.min(pts.length - 1, Math.ceil((m + 220 + v * 12) / 12));
+  const i0 = Math.max(0, Math.floor(m / 12) - 3), i1 = Math.min(pts.length - 1, Math.ceil((m + 500 + v * 15) / 12));
   for (let i = i0; i <= i1; i++) panoFor(i);
   const hi = m + Math.max(90, v * 7), lo = m - 40;
   let busy = loadingNow;
   for (const p of chain){
-    if (p.m >= lo && p.m <= hi){ if (!p.texP && busy < 5){ loadTex(p); busy++; } }
+    if (p.m >= lo && p.m <= hi){ if (!p.texP && busy < 5){ try { loadTex(p); } catch(e){ p.err = String(e); lastErr = String(e); } busy++; } }
     else if ((p.m < m - 80 || p.m > m + 900) && p.texP){ if (p.tex) dropTex(p); else p.dropped = true; }
   }
 }
@@ -459,7 +459,7 @@ function frame(now){
   if (now - lastUI > 120){ lastUI = now; updateAt(mPos); }
 }
 requestAnimationFrame(frame);
-window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length});
+window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length, near: chain.filter(p => Math.abs(p.m - mPos) < 300).map(p => [Math.round(p.m), !!p.texP, !!p.tex, p.err || '']), lastErr});
 
 // look around by dragging
 glc.addEventListener('pointerdown', e => { dragging = true; glc.setPointerCapture(e.pointerId); });
