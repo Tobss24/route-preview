@@ -90,7 +90,7 @@ details summary{cursor:pointer;font-weight:600}
   <section id="sv">
     <canvas id="gl" aria-label="Street View drive-through"></canvas>
     <div id="loading">Loading imagery…</div>
-    <div id="noSv">Estimated view: no Street View photos on this stretch</div>
+    <div id="noSv">Estimated view from aerial imagery: no Street View photos on this stretch</div>
     <div id="svEmpty"><div><strong>Type a start and a destination</strong>Then press Preview route to drive it in Street View.<br>Postcodes, place names and full addresses all work.</div></div>
   </section>
   <aside>
@@ -326,8 +326,8 @@ else {
   const vs = `attribute vec2 p; varying vec2 vUv; void main(){ vUv = p*0.5+0.5; gl_Position = vec4(p,0.0,1.0); }`;
   const fs = `precision highp float;
   varying vec2 vUv;
-  uniform sampler2D tA, tB; uniform float chA, chB, yaw, pitch, fovY, aspect, w, wall, camH, okA, okB;
-  uniform vec3 pA, pB;
+  uniform sampler2D tA, tB, tS; uniform float chA, chB, yaw, pitch, fovY, aspect, w, wall, camH, okA, okB, sOk, satW, sScale;
+  uniform vec3 pA, pB; uniform vec2 sOff;
   const float PI = 3.14159265;
   vec4 samp(sampler2D tx, float ch, vec3 d){
     float hd = atan(d.x, d.y);
@@ -355,15 +355,27 @@ else {
     if (bb < 0.5) wb = 0.0;
     if (ab < 0.5) wb = 1.0;
     vec3 col = mix(a.rgb, b.rgb, wb);
-    if (ab < 0.5 && bb < 0.5) col = mix(vec3(0.55,0.62,0.7), vec3(0.22,0.23,0.24), step(0.0, -r.z));
+    // best-guess view: aerial photo laid on the ground in perspective, under a sky
+    vec3 est = mix(vec3(0.80,0.85,0.90), vec3(0.42,0.58,0.80), clamp(r.z * 2.5, 0.0, 1.0));
+    if (r.z < -0.0005){
+      vec3 G = r * (camH / -r.z);
+      vec2 su = sOff + vec2(G.x, -G.y) * sScale;
+      vec4 sv = texture2D(tS, su);
+      bool inside = su.x > 0.0 && su.y > 0.0 && su.x < 1.0 && su.y < 1.0;
+      vec3 g = (inside && sv.a > 0.5 && sOk > 0.5) ? sv.rgb : vec3(0.42, 0.44, 0.40);
+      est = mix(g, vec3(0.78, 0.82, 0.86), clamp(length(G.xy) / 450.0, 0.0, 1.0) * 0.75);
+    }
+    float ws = satW;
+    if (ab < 0.5 && bb < 0.5) ws = 1.0;
+    col = mix(col, est, ws);
     gl_FragColor = vec4(col, 1.0);
   }`;
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
   prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog); gl.useProgram(prog);
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  ['tA','tB','chA','chB','yaw','pitch','fovY','aspect','w','wall','camH','okA','okB','pA','pB'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
-  gl.uniform1i(U.tA, 0); gl.uniform1i(U.tB, 1);
+  ['tA','tB','tS','chA','chB','yaw','pitch','fovY','aspect','w','wall','camH','okA','okB','pA','pB','sOk','satW','sScale','sOff'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  gl.uniform1i(U.tA, 0); gl.uniform1i(U.tB, 1); gl.uniform1i(U.tS, 2);
 }
 const blank = gl ? (() => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,0])); return t; })() : null;
 function makeTex(cv){
@@ -395,6 +407,20 @@ function loadTex(p){
   return p.texP;
 }
 function dropTex(p){ if (p.tex){ gl.deleteTexture(p.tex); } p.tex = null; p.texP = null; p.dropped = false; }
+
+// ---- Aerial imagery for best-guess views where Street View has no photos ----
+const sat = {tex:null, X0:0, Y0:0, z:18, W:2048, busy:false};
+function merc(ll, z){ const n = 256 * 2**z, sn = Math.sin(rad(ll[0])); return [(ll[1] + 180) / 360 * n, (0.5 - Math.log((1 + sn) / (1 - sn)) / (4 * Math.PI)) * n]; }
+function ensureSat(ll){
+  if (!gl) return;
+  const [px, py] = merc(ll, sat.z);
+  if (sat.tex && Math.abs(px - (sat.X0 + sat.W/2)) < sat.W * 0.22 && Math.abs(py - (sat.Y0 + sat.W/2)) < sat.W * 0.22) return;
+  if (sat.busy) return; sat.busy = true;
+  const tx0 = Math.floor(px / 256) - 4, ty0 = Math.floor(py / 256) - 4;
+  const cv = document.createElement('canvas'); cv.width = cv.height = sat.W; const g = cv.getContext('2d'); const jobs = [];
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) jobs.push(new Promise(res => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => { g.drawImage(im, i*256, j*256); res(); }; im.onerror = () => res(); im.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${sat.z}/${ty0 + j}/${tx0 + i}`; }));
+  Promise.all(jobs).then(() => { const old = sat.tex; sat.tex = makeTex(cv); if (old) gl.deleteTexture(old); sat.X0 = tx0 * 256; sat.Y0 = ty0 * 256; sat.busy = false; });
+}
 
 // ---- Playback state ----
 const SPEEDS = [[3,'Walking'],[6,'Jogging'],[10,'Cycling'],[15,'Fast cycling'],[20,'20 mph zone'],[30,'Town driving'],[40,'Main road'],[60,'A-road'],[70,'Motorway']];
@@ -471,6 +497,13 @@ function frame(now){
   gl.viewport(0, 0, W, H);
   const cam = pp.ll;
   const ea = A ? enu(cam, A.ll) : [0,0], eb = B ? enu(cam, B.ll) : [0,0];
+  const near = Math.min(A ? Math.hypot(ea[0], ea[1]) : 1e9, B ? Math.hypot(eb[0], eb[1]) : 1e9);
+  const satW = Math.min(1, Math.max(0, (near - 18) / 27));
+  if (near > 12 || !B || B.m - mPos > 40) ensureSat(cam);
+  const [cpx, cpy] = merc(cam, sat.z), mpp = 156543.03392 * Math.cos(rad(cam[0])) / 2**sat.z;
+  gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, sat.tex || blank);
+  gl.uniform1f(U.sOk, sat.tex ? 1 : 0); gl.uniform1f(U.satW, satW);
+  gl.uniform2f(U.sOff, (cpx - sat.X0) / sat.W, (cpy - sat.Y0) / sat.W); gl.uniform1f(U.sScale, 1 / (mpp * sat.W));
   let w = 0;
   if (A && B && A !== B){ const t = Math.min(1, Math.max(0, (mPos - A.m) / Math.max(0.5, B.m - A.m))); w = t * t * (3 - 2 * t); }
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, (A && A.tex) || blank);
@@ -480,10 +513,9 @@ function frame(now){
   gl.uniform3f(U.pA, ea[0], ea[1], 0); gl.uniform3f(U.pB, eb[0], eb[1], 0);
   gl.uniform1f(U.yaw, rad(camHd + lookYaw)); gl.uniform1f(U.pitch, rad(-4 + lookPitch));
   gl.uniform1f(U.fovY, fovY); gl.uniform1f(U.aspect, aspect); gl.uniform1f(U.w, w);
-  gl.uniform1f(U.wall, SPEEDS[spIdx][0] >= 50 ? 14 : 9); gl.uniform1f(U.camH, 2.5);
+  gl.uniform1f(U.wall, SPEEDS[spIdx][0] >= 40 ? 14 : 9); gl.uniform1f(U.camH, 2.5);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  const near = Math.min(A ? Math.hypot(ea[0], ea[1]) : 1e9, B ? Math.hypot(eb[0], eb[1]) : 1e9);
-  $('noSv').style.display = near > 45 ? 'block' : 'none';
+  $('noSv').style.display = near > 40 ? 'block' : 'none';
   if (now - lastUI > 120){ lastUI = now; updateAt(mPos); }
 }
 requestAnimationFrame(frame);
