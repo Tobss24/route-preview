@@ -614,11 +614,11 @@ async function fillGap(a, b, key){
   }
   // one photo per ~14 m of road, best score wins
   picked.sort((x, y) => x.score - y.score);
-  const chosen = []; for (const c of picked){ if (chosen.every(o => Math.abs(o.m - c.m) > 14)) chosen.push(c); }
+  const chosen = []; for (const c of picked){ if (chosen.every(o => Math.abs(o.m - c.m) > 7)) chosen.push(c); }
   chosen.sort((x, y) => x.m - y.m);
   let accepted = 0;
   const loadImg = c => new Promise(res => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => res(im); im.onerror = () => res(null); im.src = c.url; setTimeout(() => res(null), 7000); });
-  const list = chosen.slice(0, 80), imgs = new Map();
+  const list = chosen.slice(0, 120), imgs = new Map(), good = [];
   for (let k = 0; k < list.length; k += 6) await Promise.all(list.slice(k, k + 6).filter(c => !c.pano).map(async c => imgs.set(c, await loadImg(c))));
   for (const c of list){
     if (c.pano){ const p = {id: 'mly:' + c.id, ll: c.ll, ch: c.hd || 0, url: c.url, m: c.m, pub: true, credit: c.credit}; if (!panos.has(p.id)){ panos.set(p.id, p); chain.push(p); chain.sort((x, y) => x.m - y.m); useKey = ''; accepted++; } continue; }
@@ -626,9 +626,11 @@ async function fillGap(a, b, key){
     if (!img) continue;
     let an; try { an = analysePhoto(img, c.src); } catch(e){ continue; }
     c.an = an; if (!an.ok){ c.rejected = an.why; continue; }
-    flats.push({m: c.m, hd: c.hd, w: img.naturalWidth, h: img.naturalHeight, crop: an.crop, fovH: c.fovH, gain: gainFor(an.rgb), rgb: an.rgb, img, tex: null, credit: c.credit, src: c.src});
-    flats.sort((x, y) => x.m - y.m); accepted++;
+    good.push({m: c.m, hd: c.hd, w: img.naturalWidth, h: img.naturalHeight, crop: an.crop, fovH: c.fovH, gain: gainFor(an.rgb), rgb: an.rgb, img, tex: null, credit: c.credit, src: c.src, q: an.sharp * (1 - an.dark * 4) - c.score * 3});
   }
+  // two candidates per slot were checked: keep the clearer one every ~14 m
+  good.sort((x, y) => y.q - x.q); const keep = []; for (const f of good) if (keep.every(o => Math.abs(o.m - f.m) > 13)) keep.push(f);
+  for (const f of keep){ flats.push(f); accepted++; } flats.sort((x, y) => x.m - y.m);
   (window.__gapDbg = window.__gapDbg || []).push({a: Math.round(a), b: Math.round(b), mly: c1.length, wc: c2.length, inRange: cands.filter(c => c.m != null && c.m >= a - 15 && c.m <= b + 15).length, lat: cands.filter(c => c.lat != null).map(c => Math.round(c.lat)).slice(0, 40), hdErr: cands.filter(c => c.hdErr != null).map(c => Math.round(c.hdErr)).slice(0, 40), picked: picked.length, chosen: chosen.length, rej: list.filter(c => c.rejected).map(c => c.rejected), acc: list.filter(c => c.an && c.an.ok).map(c => Math.round(c.m) + ' s' + c.an.sky.toFixed(2) + ' d' + c.an.dark.toFixed(2)), accepted});
   pubKeys.set(key, 'done');
   return accepted;
@@ -649,6 +651,17 @@ function scanGaps(m){
   }
 }
 function gapPending(a, b){ const now = performance.now(); for (const [k, v] of pubKeys){ if (typeof v !== 'number' || now - v > 4000) continue; const [x, y] = k.split(':').map(n => +n * 40); if (x <= b && y >= a) return true; } return false; }
+function flatPair(m){
+  // the photo whose spot we are in owns the frame; the next one dissolves in over the last 6 m before its spot
+  let ci = -1; for (let i = 0; i < flats.length; i++){ if (flats[i].m - 12 <= m) ci = i; else break; }
+  const cur = ci >= 0 ? flats[ci] : null, nx = flats[ci + 1] || null;
+  const ss = t => { t = Math.max(0, Math.min(1, t)); return t * t * (3 - 2 * t); };
+  if (!cur) return nx && flatWeight(nx, m) > 0 ? [[nx, flatWeight(nx, m)]] : [];
+  const wc = m - cur.m > 30 ? Math.max(0, 1 - (m - cur.m - 30) / 12) : 1;
+  const wn = nx ? ss((m - (nx.m - 18)) / 6) : 0;
+  const out = []; if (wc > 0 || wn > 0) out.push([cur, wc]); if (wn > 0) out.push([nx, wn]);
+  return out;
+}
 function flatWeight(f, m){ const d = m - f.m; if (d < -32 || d > 38) return 0; if (d < -16) return (d + 32) / 16; if (d > 22) return (38 - d) / 16; return 1; }
 function flatXform(f, W, H){
   const a = W / H, z = 1 + Math.max(0, Math.min(0.4, (mPos - (f.m - 32)) / 140));
@@ -712,7 +725,7 @@ function frame(now){
   const gapOf = (a, b) => (a && b && a !== b) ? b.m - a.m : (b && b.m > mPos + 40 ? b.m - mPos : 0);
   let inGap = gapOf(A, B) > 80;
   let target = playing ? speedMS(mPos) : 0;
-  const coverHere = flats.reduce((mx, f) => Math.max(mx, f.tex || f.img ? flatWeight(f, mPos) : 0), 0);
+  const coverHere = flatPair(mPos).reduce((mx, x) => Math.max(mx, x[1]), 0);
   let searching = inGap && gapPending(A ? A.m : 0, B ? B.m : mPos + 600);
   if (searching){ const gk = (A ? Math.round(A.m) : -1) + ':' + (B ? Math.round(B.m) : -1); if (!searchWait || searchWait.k !== gk) searchWait = {k: gk, t: now}; if (now - searchWait.t > 4000) searching = false; }
   if (playing && inGap && !searching && coverHere < 0.05){
@@ -759,7 +772,7 @@ function frame(now){
   let w = 0;
   if (A && B && A !== B){ w = Math.min(1, Math.max(0, (mPos - A.m) / Math.max(0.5, B.m - A.m))); }
   // public photos: pick the two strongest for this spot, fit them to the frame and blend
-  const act = flats.map(f => [f, flatWeight(f, mPos)]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]).slice(0, 2);
+  const act = flatPair(mPos);
   let fw = [0, 0];
   act.forEach(([f, wt], k) => {
     if (!f.tex) f.tex = makeTex(f.img);
@@ -770,7 +783,7 @@ function frame(now){
     fw[k] = wt;
   });
   const svHere = !inGap && anyTex && near < 30;
-  if (act.length === 2){ const s = fw[0] + fw[1]; fw = [Math.min(1, s), fw[1] / s]; }   // cross-dissolve between two photos
+  if (act.length === 2) fw = [Math.max(fw[0], fw[1]), fw[1]];   // layer 2 dissolves over layer 1
   if (svHere){ fw = fw.map(v => v * Math.max(0, Math.min(1, (near - 12) / 20))); }
   gl.uniform1f(U.f1W, fw[0]); gl.uniform1f(U.f2W, fw[1]);
   for (const f of flats) if (f.tex && Math.abs(f.m - mPos) > 300){ gl.deleteTexture(f.tex); f.tex = null; }
