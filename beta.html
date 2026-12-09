@@ -664,10 +664,10 @@ function flatPair(m){
 }
 function flatWeight(f, m){ const d = m - f.m; if (d < -32 || d > 38) return 0; if (d < -16) return (d + 32) / 16; if (d > 22) return (38 - d) / 16; return 1; }
 function flatXform(f, W, H){
-  const a = W / H, z = 1 + Math.max(0, Math.min(0.4, (mPos - (f.m - 32)) / 140));
+  const a = W / H, z = 1 + Math.max(0, Math.min(0.25, (mPos - (f.m - 32)) / 200));
   let sy = f.crop / z, sx = sy * a * f.h / f.w;
   if (sx > 1 / z){ sx = 1 / z; sy = sx * f.w / (a * f.h); }
-  let cx = 0.5 + angDiff(f.hd, camHd + lookYaw) / f.fovH, cy = 0.5 * f.crop + 0.05 * sy;
+  let cx = 0.5 + angDiff(f.hd, camHd + lookYaw) / f.fovH, cy = 0.5 * f.crop + 0.15 * sy;   // keep the road in view: horizon about a third of the way down
   cx = Math.max(sx / 2, Math.min(1 - sx / 2, cx)); cy = Math.max(sy / 2, Math.min(f.crop - sy / 2, cy));
   return [sx, sy, cx, cy];
 }
