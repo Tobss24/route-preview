@@ -625,6 +625,7 @@ async function fillGap(a, b, key){
     flats.push({m: c.m, hd: c.hd, w: img.naturalWidth, h: img.naturalHeight, crop: an.crop, fovH: c.fovH, gain: gainFor(an.rgb), rgb: an.rgb, img, tex: null, credit: c.credit, src: c.src});
     flats.sort((x, y) => x.m - y.m); accepted++;
   }
+  (window.__gapDbg = window.__gapDbg || []).push({a: Math.round(a), b: Math.round(b), mly: c1.length, wc: c2.length, inRange: cands.filter(c => c.m != null && c.m >= a - 15 && c.m <= b + 15).length, lat: cands.filter(c => c.lat != null).map(c => Math.round(c.lat)).slice(0, 40), hdErr: cands.filter(c => c.hdErr != null).map(c => Math.round(c.hdErr)).slice(0, 40), picked: picked.length, chosen: chosen.length, rej: list.filter(c => c.rejected).map(c => c.rejected), accepted});
   pubKeys.set(key, 'done');
   return accepted;
 }
