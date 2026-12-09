@@ -277,15 +277,31 @@ function addPano(p){
   if (lateral < 30){ chain.push(p); chain.sort((a,b) => a.m - b.m); }
   return p;
 }
+// Google rate-limits lookups, so they go through a small queue (nearest first) with retries.
+const lq = []; let lActive = 0;
+function enqueue(i, fn){ return new Promise((res, rej) => { lq.push({i, fn, res, rej}); pump(); }); }
+function pump(){
+  if (!lq.length || lActive >= 3) return;
+  const here = mPos / 12; lq.sort((a, b) => Math.abs(a.i - here) - Math.abs(b.i - here));
+  while (lActive < 3 && lq.length){ const j = lq.shift(); lActive++; j.fn().then(j.res, j.rej).finally(() => { lActive--; setTimeout(pump, 40); }); }
+}
+const isZero = e => /ZERO_RESULTS/.test(e && e.message || '');
 function panoFor(i){
   if (cache.has(i)) return cache.get(i);
   const gen = routeGen;
-  const look = r => svc.getPanorama({location:{lat:pts[i][0], lng:pts[i][1]}, radius:r, source:google.maps.StreetViewSource.OUTDOOR, preference:google.maps.StreetViewPreference.NEAREST});
+  const look = r => enqueue(i, () => svc.getPanorama({location:{lat:pts[i][0], lng:pts[i][1]}, radius:r, source:google.maps.StreetViewSource.OUTDOOR, preference:google.maps.StreetViewPreference.NEAREST}));
   const p = svReady.then(async () => {
     if (!svc) return null;
     let r = null;
-    try { r = await look(35); } catch(e){ try { r = await look(120); } catch(e2){ return null; } }   // wider search = best guess for gaps
-    if (gen !== routeGen) return null;
+    for (let attempt = 0; attempt < 6 && !r; attempt++){
+      if (gen !== routeGen) return null;
+      try { r = await look(35); }
+      catch(e){
+        if (isZero(e)){ try { r = await look(120); } catch(e2){ if (isZero(e2)) return null; } }   // wider search = best guess for gaps
+      }
+      if (!r) await sleep(300 * (attempt + 1));
+    }
+    if (!r || gen !== routeGen) return null;
     const d = r.data, l = d.location, t = d.tiles;
     if (!t || !t.worldSize) return null;
     return addPano({id:l.pano, ll:[l.latLng.lat(), l.latLng.lng()], ch:t.centerHeading || 0, ws:t.worldSize.width, i});
@@ -362,8 +378,8 @@ function loadTex(p){
   const nx = Math.ceil(W / ts), ny = Math.ceil(H / ts);
   const cv = document.createElement('canvas'); cv.width = W; cv.height = H; const cx = cv.getContext('2d');
   const hd = posAt(p.m).hd, cols = new Set(), rows = [];
-  for (let a = -110; a <= 110; a += 8){ let u = 0.5 + (hd + a - p.ch) / 360; u -= Math.floor(u); cols.add(Math.min(nx - 1, Math.floor(u * W / ts))); }
-  for (let y = 0; y < ny; y++){ const v0 = y*ts/H, v1 = (y+1)*ts/H; if (v1 > 0.22 && v0 < 0.8) rows.push(y); }
+  for (let a = -80; a <= 80; a += 8){ let u = 0.5 + (hd + a - p.ch) / 360; u -= Math.floor(u); cols.add(Math.min(nx - 1, Math.floor(u * W / ts))); }
+  for (let y = 0; y < ny; y++){ const v0 = y*ts/H, v1 = (y+1)*ts/H; if (v1 > 0.27 && v0 < 0.72) rows.push(y); }
   loadingNow++;
   const jobs = [];
   for (const x of cols) for (const y of rows) jobs.push(new Promise(res => {
@@ -394,13 +410,21 @@ function ensureAhead(m, v){
   const i0 = Math.max(0, Math.floor(m / 12) - 3), i1 = Math.min(pts.length - 1, Math.ceil((m + 500 + v * 15) / 12));
   for (let i = i0; i <= i1; i++) panoFor(i);
   const hi = m + Math.max(90, v * 7), lo = m - 40;
-  let busy = loadingNow;
+  let busy = loadingNow; const use = new Set(usable());
   for (const p of chain){
+    if (!use.has(p)){ if (p.texP && p.m < m - 80) { if (p.tex) dropTex(p); else p.dropped = true; } continue; }
     if (p.m >= lo && p.m <= hi){ if (!p.texP && busy < 5){ try { loadTex(p); } catch(e){ p.err = String(e); lastErr = String(e); } busy++; } }
     else if ((p.m < m - 80 || p.m > m + 900) && p.texP){ if (p.tex) dropTex(p); else p.dropped = true; }
   }
 }
+let useList = [], useKey = '';
+function usable(){
+  const gap = Math.max(6, SPEEDS[spIdx][0] * 0.44704 * 0.55), key = chain.length + ':' + gap;
+  if (key !== useKey){ useKey = key; useList = []; let last = -1e9; for (const p of chain) if (p.m - last >= gap){ useList.push(p); last = p.m; } }
+  return useList;
+}
 function pair(m){
+  const chain = usable();
   if (!chain.length) return [null, null];
   let lo = 0, hi = chain.length; while (lo < hi){ const mid = (lo + hi) >> 1; if (chain[mid].m <= m) lo = mid + 1; else hi = mid; }
   const B = chain[Math.min(lo, chain.length - 1)], A = chain[Math.max(0, lo - 1)];
