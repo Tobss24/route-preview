@@ -634,7 +634,7 @@ function scanGaps(m){
   const edges = [];
   if (!g.length){ const b0 = Math.floor(Math.max(0, m - 50) / 600) * 600; edges.push([b0, Math.min(totalM, b0 + 600)]); if (b0 + 600 < totalM) edges.push([b0 + 600, Math.min(totalM, b0 + 1200)]); }
   else {
-    if (g[0].m - Math.max(0, m - 150) > 60 && g[0].m > 60) edges.push([Math.max(0, g[0].m - 600, m - 150), g[0].m]);
+    if (g[0].m - Math.max(0, m - 150) > 60 && g[0].m > 60) edges.push([Math.max(0, g[0].m - 600), g[0].m]);
     for (let k = 1; k < g.length; k++) if (g[k].m - g[k-1].m > 60) edges.push([g[k-1].m, g[k].m]);
   }
   for (const [a, b] of edges){
@@ -709,7 +709,7 @@ function frame(now){
   let target = playing ? speedMS(mPos) : 0;
   const coverHere = flats.reduce((mx, f) => Math.max(mx, f.tex || f.img ? flatWeight(f, mPos) : 0), 0);
   let searching = inGap && gapPending(A ? A.m : 0, B ? B.m : mPos + 600);
-  if (searching){ if (!searchWait || Math.abs(searchWait.m - mPos) > 60) searchWait = {m: mPos, t: now}; if (now - searchWait.t > 4000) searching = false; }
+  if (searching){ const gk = (A ? Math.round(A.m) : -1) + ':' + (B ? Math.round(B.m) : -1); if (!searchWait || searchWait.k !== gk) searchWait = {k: gk, t: now}; if (now - searchWait.t > 4000) searching = false; }
   if (playing && inGap && !searching && coverHere < 0.05){
     const nextF = flats.find(f => f.m - 32 > mPos);
     const goal = Math.min(B && B.m > mPos ? B.m : 1e12, nextF ? nextF.m - 32 : 1e12);
