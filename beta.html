@@ -498,7 +498,7 @@ function ensureSat(ll){
 // framing, aim) before it is blended in. Mapillary 360° photos join the 3D renderer like Street View.
 const mlyToken = () => { try { return localStorage.getItem('rp_mly') || ''; } catch(e){ return ''; } };
 let flats = [], svColour = null;
-let searchWait = null;
+let searchWait = null, dbgW = null;
 const pubKeys = new Map();               // gap key -> 'pending' | 'done'
 function noteSvColour(cv, p){
   try {
@@ -721,6 +721,7 @@ function frame(now){
     const bReady = !B || B.tex || B.m > mPos + 25;
     const aReady = !A || A.tex || inGap || !B || B.tex;
     if (!needOk || !bReady || !aReady || searching) waiting = true;
+    dbgW = [needOk, bReady, aReady, searching, inGap, A ? Math.round(A.m) : null, B ? Math.round(B.m) : null];
   }
   curV += ((waiting ? 0 : target) - curV) * Math.min(1, dt * (waiting ? 6 : inGap ? 5 : 1.8));
   if (playing){
@@ -794,7 +795,7 @@ function frame(now){
 }
 requestAnimationFrame(frame);
 window.__rpPanos = () => [...panos.values()].map(p => [p.id.slice(0,6), p.i, Math.round(p.m), chain.includes(p), Math.round(dist[p.i])]);
-window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length, keys: [...pubKeys].map(([k, v]) => k + '=' + (typeof v === 'number' ? 'p' : v)), flats: flats.length, near: chain.filter(p => Math.abs(p.m - mPos) < 300).map(p => [Math.round(p.m), !!p.texP, !!p.tex, p.err || '']), lastErr});
+window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length, dbgW, keys: [...pubKeys].map(([k, v]) => k + '=' + (typeof v === 'number' ? 'p' : v)), flats: flats.length, near: chain.filter(p => Math.abs(p.m - mPos) < 300).map(p => [Math.round(p.m), !!p.texP, !!p.tex, p.err || '']), lastErr});
 
 // look around by dragging
 glc.addEventListener('pointerdown', e => { dragging = true; glc.setPointerCapture(e.pointerId); });
