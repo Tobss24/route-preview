@@ -141,7 +141,7 @@ details summary{cursor:pointer;font-weight:600}
     <canvas id="gl" aria-label="Street View drive-through"></canvas>
     <div id="loading">Loading imagery…</div>
     <div id="credit"></div>
-    <div id="noSv">Estimated view (aerial imagery): no Street View here</div>
+    <div id="noSv">No Street View here: skipping to the next view</div>
     <div id="hud"></div>
     <div id="bar"></div>
     <div id="svEmpty"><div><strong>Type a start and a destination</strong>Then press Preview route to drive it in Street View.<br>Postcodes, place names and full addresses all work.</div></div>
@@ -498,6 +498,7 @@ function ensureSat(ll){
 // framing, aim) before it is blended in. Mapillary 360° photos join the 3D renderer like Street View.
 const mlyToken = () => { try { return localStorage.getItem('rp_mly') || ''; } catch(e){ return ''; } };
 let flats = [], svColour = null;
+let searchWait = null;
 const pubKeys = new Map();               // gap key -> 'pending' | 'done'
 function noteSvColour(cv, p){
   try {
@@ -707,7 +708,8 @@ function frame(now){
   let inGap = gapOf(A, B) > 80;
   let target = playing ? speedMS(mPos) : 0;
   const coverHere = flats.reduce((mx, f) => Math.max(mx, f.tex || f.img ? flatWeight(f, mPos) : 0), 0);
-  const searching = inGap && gapPending(A ? A.m : 0, B ? B.m : mPos + 600);
+  let searching = inGap && gapPending(A ? A.m : 0, B ? B.m : mPos + 600);
+  if (searching){ if (!searchWait || Math.abs(searchWait.m - mPos) > 60) searchWait = {m: mPos, t: now}; if (now - searchWait.t > 4000) searching = false; }
   if (playing && inGap && !searching && coverHere < 0.05){
     const nextF = flats.find(f => f.m - 32 > mPos);
     const goal = Math.min(B && B.m > mPos ? B.m : 1e12, nextF ? nextF.m - 32 : 1e12);
@@ -786,13 +788,13 @@ function frame(now){
   if (searching && playing){ $('noSv').textContent = 'No Street View here: finding public photos…'; $('noSv').style.display = 'block'; }
   else if (inGap && fw[0] > 0.3){ $('noSv').textContent = 'No Street View here: public photo, matched to the drive'; $('noSv').style.display = 'block'; }
   else if (inGap && playing){ $('noSv').textContent = 'No Street View or public photos for ' + fmt(gapOf(A, B)) + ': skipping ahead'; $('noSv').style.display = 'block'; }
-  else if (!anyTex && !waiting){ $('noSv').textContent = 'Estimated view (aerial imagery): no Street View here'; $('noSv').style.display = 'block'; }
+  else if (!anyTex && !waiting){ $('noSv').textContent = 'No Street View here: skipping to the next view'; $('noSv').style.display = 'block'; }
   else $('noSv').style.display = 'none';
   if (now - lastUI > 120){ lastUI = now; updateAt(mPos); }
 }
 requestAnimationFrame(frame);
 window.__rpPanos = () => [...panos.values()].map(p => [p.id.slice(0,6), p.i, Math.round(p.m), chain.includes(p), Math.round(dist[p.i])]);
-window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length, near: chain.filter(p => Math.abs(p.m - mPos) < 300).map(p => [Math.round(p.m), !!p.texP, !!p.tex, p.err || '']), lastErr});
+window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length, keys: [...pubKeys].map(([k, v]) => k + '=' + (typeof v === 'number' ? 'p' : v)), flats: flats.length, near: chain.filter(p => Math.abs(p.m - mPos) < 300).map(p => [Math.round(p.m), !!p.texP, !!p.tex, p.err || '']), lastErr});
 
 // look around by dragging
 glc.addEventListener('pointerdown', e => { dragging = true; glc.setPointerCapture(e.pointerId); });
