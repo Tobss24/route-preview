@@ -537,11 +537,13 @@ function analysePhoto(img, src){
   let crop = 1;
   if (src === 'mly'){ for (let y = h - 1; y > h * 0.72; y--){ let a = 0, a2 = 0; for (let xx = 0; xx < w; xx++){ const v = L[y*w + xx]; a += v; a2 += v*v; } const sd = Math.sqrt(Math.max(0, a2/w - (a/w)**2)); if (sd > 14) break; crop = y / h; } }
   // sky share: bright, smooth top half pointing at the sky is not useful
-  let sky = 0; for (let y = 0; y < h * 0.5; y++) for (let xx = 0; xx < w; xx++){ if (L[y*w + xx] > 200) sky++; } sky /= (w * h * 0.5);
+  let sky = 0, skyN = 0; for (let y = Math.floor(h * 0.4); y < h * 0.65; y++) for (let xx = 0; xx < w; xx++){ skyN++; if (L[y*w + xx] > 205) sky++; } sky /= skyN;
+  // wipers, mirrors, A-pillars: big near-black areas in the upper part of the view
+  let dark = 0, darkN = 0; for (let y = 0; y < h * 0.6; y++) for (let xx = 0; xx < w; xx++){ darkN++; if (L[y*w + xx] < 32) dark++; } dark /= darkN;
   // average colour of the middle band, for colour matching
   let r = 0, g = 0, b = 0, k = 0; for (let y = Math.floor(h*0.35); y < h*0.7; y++) for (let xx = 0; xx < w; xx++){ const i = (y*w + xx)*4; r += d[i]; g += d[i+1]; b += d[i+2]; k++; }
-  const ok = mean > 0.13 && mean < 0.9 && sharp > 120 && sky < 0.85;
-  return {ok, mean, sharp, crop, rgb: [r/k, g/k, b/k], why: !ok ? (mean <= 0.13 ? 'too dark' : mean >= 0.9 ? 'washed out' : sharp <= 120 ? 'blurry' : 'mostly sky') : ''};
+  const ok = mean > 0.13 && mean < 0.9 && sharp > 120 && sky < 0.7 && dark < 0.08;
+  return {ok, mean, sharp, crop, sky, dark, rgb: [r/k, g/k, b/k], why: !ok ? (mean <= 0.13 ? 'too dark' : mean >= 0.9 ? 'washed out' : sharp <= 120 ? 'blurry' : sky >= 0.7 ? 'mostly sky' : 'obstructed') + ' s' + sky.toFixed(2) + ' d' + dark.toFixed(2) : ''};
 }
 function gainFor(rgb){
   if (!svColour) return [1, 1, 1];
@@ -623,11 +625,11 @@ async function fillGap(a, b, key){
     const img = imgs.get(c);
     if (!img) continue;
     let an; try { an = analysePhoto(img, c.src); } catch(e){ continue; }
-    if (!an.ok){ c.rejected = an.why; continue; }
+    c.an = an; if (!an.ok){ c.rejected = an.why; continue; }
     flats.push({m: c.m, hd: c.hd, w: img.naturalWidth, h: img.naturalHeight, crop: an.crop, fovH: c.fovH, gain: gainFor(an.rgb), rgb: an.rgb, img, tex: null, credit: c.credit, src: c.src});
     flats.sort((x, y) => x.m - y.m); accepted++;
   }
-  (window.__gapDbg = window.__gapDbg || []).push({a: Math.round(a), b: Math.round(b), mly: c1.length, wc: c2.length, inRange: cands.filter(c => c.m != null && c.m >= a - 15 && c.m <= b + 15).length, lat: cands.filter(c => c.lat != null).map(c => Math.round(c.lat)).slice(0, 40), hdErr: cands.filter(c => c.hdErr != null).map(c => Math.round(c.hdErr)).slice(0, 40), picked: picked.length, chosen: chosen.length, rej: list.filter(c => c.rejected).map(c => c.rejected), accepted});
+  (window.__gapDbg = window.__gapDbg || []).push({a: Math.round(a), b: Math.round(b), mly: c1.length, wc: c2.length, inRange: cands.filter(c => c.m != null && c.m >= a - 15 && c.m <= b + 15).length, lat: cands.filter(c => c.lat != null).map(c => Math.round(c.lat)).slice(0, 40), hdErr: cands.filter(c => c.hdErr != null).map(c => Math.round(c.hdErr)).slice(0, 40), picked: picked.length, chosen: chosen.length, rej: list.filter(c => c.rejected).map(c => c.rejected), acc: list.filter(c => c.an && c.an.ok).map(c => Math.round(c.m) + ' s' + c.an.sky.toFixed(2) + ' d' + c.an.dark.toFixed(2)), accepted});
   pubKeys.set(key, 'done');
   return accepted;
 }
