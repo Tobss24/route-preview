@@ -40,6 +40,7 @@ main{flex:1;display:grid;grid-template-columns:minmax(0,1fr) 370px;min-height:0}
 #svEmpty{position:absolute;inset:0;display:grid;place-items:center;text-align:center;color:var(--mute);padding:24px;z-index:2}
 #svEmpty strong{display:block;color:var(--ink);font-size:22px;margin-bottom:6px}
 #noSv{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);z-index:3;background:#000c;padding:8px 12px;border-radius:8px;font-size:14px;display:none;max-width:90%;text-align:center}
+#credit{position:absolute;right:8px;top:8px;z-index:3;background:#000a;color:#ddd;padding:2px 7px;border-radius:4px;font-size:11px;max-width:55%;display:none;pointer-events:none}
 #loading{position:absolute;top:10px;left:10px;z-index:3;background:#000b;padding:4px 10px;border-radius:6px;font-size:13px;display:none}
 aside{display:flex;flex-direction:column;gap:12px;padding:12px;background:var(--panel);border-left:1px solid var(--line);overflow:auto}
 
@@ -108,6 +109,7 @@ details summary{cursor:pointer;font-weight:600}
  #bar .ctrl .play{background:var(--yel)}
  #noSv{bottom:116px;font-size:12px;padding:5px 9px;max-width:86%}
  #loading{top:auto;bottom:116px;left:8px}
+ #credit{top:auto;bottom:146px;right:8px}
  aside{border-left:0;border-top:1px solid var(--line);overflow:visible;padding:12px 12px calc(16px + env(safe-area-inset-bottom))}
  #map{height:200px}
  #stepList{max-height:none}
@@ -138,7 +140,8 @@ details summary{cursor:pointer;font-weight:600}
   <section id="sv">
     <canvas id="gl" aria-label="Street View drive-through"></canvas>
     <div id="loading">Loading imagery…</div>
-    <div id="noSv">Estimated view (aerial imagery): no Street View here</div>
+    <div id="credit"></div>
+    <div id="noSv">No Street View here: skipping to the next view</div>
     <div id="hud"></div>
     <div id="bar"></div>
     <div id="svEmpty"><div><strong>Type a start and a destination</strong>Then press Preview route to drive it in Street View.<br>Postcodes, place names and full addresses all work.</div></div>
@@ -160,6 +163,11 @@ details summary{cursor:pointer;font-weight:600}
     <label class="hint"><input type="checkbox" id="slowJn" checked> Ease off near junctions and roundabouts</label>
     <details open><summary>Directions: tap a step to jump there</summary><ol id="stepList"></ol></details>
     <div id="msg"></div>
+    <details id="srcBox"><summary>Extra photos for gaps (Mapillary)</summary>
+      <p class="hint" style="margin:8px 0">Where Street View has no photos, the app can fill in with public photos from Mapillary. Paste your free Mapillary client token (starts with MLY|). It is saved in this browser only.</p>
+      <div style="display:flex;gap:6px"><input id="mlyTok" type="password" placeholder="MLY|…" autocomplete="off" spellcheck="false" style="flex:1;background:#16191c;border:1px solid var(--line);border-radius:8px;min-height:44px;padding:0 10px;font-size:16px"><button class="btn" id="mlySave" type="button">Save</button></div>
+      <div id="mlyState" class="hint" style="margin-top:6px"></div>
+    </details>
     <div class="links"><a id="gmLink" href="#" target="_blank" rel="noopener">Open this route in Google Maps</a></div>
     <div class="hint keys">Space = play/pause · ← → = jump 25 m · − / + = speed · drag the view to look around (double-click to recentre) · click the map to jump.</div>
   </aside>
@@ -286,7 +294,7 @@ function resample(){
   // heading: look ~30 m ahead on the fine path
   heads = pts.map((p,k) => { const m = dist[k]; let j = fineD.findIndex(x => x >= m + 30); if (j < 0) { j = fine.length - 1; return bearing(fine[Math.max(0,j-3)], fine[j]); } return bearing(p, fine[j]); });
   $('scrub').max = pts.length - 1;
-  routeGen++; cache.clear(); resolved.clear(); for (const p of panos.values()) if (p.tex && gl) gl.deleteTexture(p.tex); panos.clear(); chain = []; lastList = -1;
+  routeGen++; cache.clear(); resolved.clear(); for (const p of panos.values()) if (p.tex && gl) gl.deleteTexture(p.tex); panos.clear(); chain = []; lastList = -1; for (const f of flats) if (f.tex && gl) gl.deleteTexture(f.tex); flats = []; pubKeys.clear();
 }
 
 function stepAt(m){ let k = 0; for (let i = 0; i < steps.length; i++) if (steps[i].start <= m + 5) k = i; return k; }
@@ -379,7 +387,8 @@ else {
   const vs = `attribute vec2 p; varying vec2 vUv; void main(){ vUv = p*0.5+0.5; gl_Position = vec4(p,0.0,1.0); }`;
   const fs = `precision highp float;
   varying vec2 vUv;
-  uniform sampler2D tA, tB, tS; uniform float chA, chB, yaw, pitch, fovY, aspect, w, wall, camH, okA, okB, sOk, satW, sScale;
+  uniform sampler2D tA, tB, tS, tF1, tF2; uniform float chA, chB, yaw, pitch, fovY, aspect, w, wall, camH, okA, okB, sOk, satW, sScale, f1W, f2W, f1C, f2C;
+  uniform vec4 f1T, f2T; uniform vec3 f1G, f2G;
   uniform vec3 pA, pB; uniform vec2 sOff;
   const float PI = 3.14159265;
   vec4 samp(sampler2D tx, float ch, vec3 d){
@@ -387,6 +396,12 @@ else {
     float el = atan(d.z, length(d.xy));
     float u = fract(0.5 + (hd - radians(ch)) / (2.0*PI));
     return texture2D(tx, vec2(u, 0.5 - el/PI));
+  }
+  vec4 flatPhoto(sampler2D t, vec4 T, float crop){
+    vec2 s = vec2(vUv.x, 1.0 - vUv.y);
+    vec2 u = T.zw + (s - 0.5) * T.xy;
+    float e = min(min(u.x, 1.0 - u.x), min(u.y, crop - u.y));
+    return vec4(texture2D(t, clamp(u, 0.0, 1.0)).rgb, smoothstep(0.0, 0.035, e));
   }
   void main(){
     vec2 q = vUv*2.0 - 1.0; float ty = tan(fovY*0.5);
@@ -421,14 +436,16 @@ else {
     float ws = satW;
     if (ab < 0.5 && bb < 0.5) ws = 1.0;
     col = mix(col, est, ws);
+    if (f1W > 0.001){ vec4 f = flatPhoto(tF1, f1T, f1C); col = mix(col, clamp(f.rgb * f1G, 0.0, 1.0), f1W * f.a); }
+    if (f2W > 0.001){ vec4 f = flatPhoto(tF2, f2T, f2C); col = mix(col, clamp(f.rgb * f2G, 0.0, 1.0), f2W * f.a); }
     gl_FragColor = vec4(col, 1.0);
   }`;
   const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
   prog = gl.createProgram(); gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog); gl.useProgram(prog);
   const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 3,-1, -1,3]), gl.STATIC_DRAW);
   const loc = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-  ['tA','tB','tS','chA','chB','yaw','pitch','fovY','aspect','w','wall','camH','okA','okB','pA','pB','sOk','satW','sScale','sOff'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
-  gl.uniform1i(U.tA, 0); gl.uniform1i(U.tB, 1); gl.uniform1i(U.tS, 2);
+  ['tA','tB','tS','chA','chB','yaw','pitch','fovY','aspect','w','wall','camH','okA','okB','pA','pB','sOk','satW','sScale','sOff','tF1','tF2','f1W','f2W','f1C','f2C','f1T','f2T','f1G','f2G'].forEach(n => U[n] = gl.getUniformLocation(prog, n));
+  gl.uniform1i(U.tA, 0); gl.uniform1i(U.tB, 1); gl.uniform1i(U.tS, 2); gl.uniform1i(U.tF1, 3); gl.uniform1i(U.tF2, 4);
 }
 const blank = gl ? (() => { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0,0,0,0])); return t; })() : null;
 function makeTex(cv){
@@ -442,6 +459,7 @@ const maxTex = gl ? gl.getParameter(gl.MAX_TEXTURE_SIZE) : 4096;
 let loadingNow = 0, lastErr = '';
 function loadTex(p){
   if (p.texP || !gl) return p.texP;
+  if (p.url){ p.texP = new Promise(res => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => { if (!p.dropped) p.tex = makeTex(im); res(p); }; im.onerror = () => res(p); im.src = p.url; }); return p.texP; }
   const z = (SPEEDS[spIdx][0] >= 40 || maxTex < 4096) ? 2 : 3;
   const W = Math.round(p.ws / 2**(5 - z)), H = W / 2, ts = 512;
   const nx = Math.ceil(W / ts), ny = Math.ceil(H / ts);
@@ -456,7 +474,7 @@ function loadTex(p){
     im.onload = () => { cx.drawImage(im, x*ts, y*ts); res(); }; im.onerror = () => res();
     im.src = `https://streetviewpixels-pa.googleapis.com/v1/tile?cb_client=maps_sv.tactile&panoid=${encodeURIComponent(p.id)}&x=${x}&y=${y}&zoom=${z}&nbt=1&fover=2`;
   }));
-  p.texP = Promise.all(jobs).then(() => { loadingNow--; if (p.dropped) return p; try { p.tex = makeTex(cv); } catch(e){ p.err = String(e); lastErr = String(e); } return p; });
+  p.texP = Promise.all(jobs).then(() => { loadingNow--; if (p.dropped) return p; try { noteSvColour(cv, p); p.tex = makeTex(cv); } catch(e){ p.err = String(e); lastErr = String(e); } return p; });
   return p.texP;
 }
 function dropTex(p){ if (p.tex){ gl.deleteTexture(p.tex); } p.tex = null; p.texP = null; p.dropped = false; }
@@ -472,7 +490,168 @@ function ensureSat(ll){
   const tx0 = Math.floor(px / 256) - 4, ty0 = Math.floor(py / 256) - 4;
   const cv = document.createElement('canvas'); cv.width = cv.height = sat.W; const g = cv.getContext('2d'); const jobs = [];
   for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) jobs.push(new Promise(res => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => { g.drawImage(im, i*256, j*256); res(); }; im.onerror = () => res(); im.src = `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${sat.z}/${ty0 + j}/${tx0 + i}`; }));
-  Promise.all(jobs).then(() => { const old = sat.tex; sat.tex = makeTex(cv); if (old) gl.deleteTexture(old); sat.X0 = tx0 * 256; sat.Y0 = ty0 * 256; sat.busy = false; });
+  Promise.all(jobs).then(() => { const old = sat.tex; sat.tex = makeTex(cv); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); if (old) gl.deleteTexture(old); sat.X0 = tx0 * 256; sat.Y0 = ty0 * 256; sat.busy = false; });
+}
+
+// ---- Public photos for stretches Google hasn't covered: Mapillary first, then Wikimedia Commons (incl. Geograph) ----
+// Every candidate is checked (position, direction, sharpness, exposure) and fitted (bonnet crop, colour match,
+// framing, aim) before it is blended in. Mapillary 360° photos join the 3D renderer like Street View.
+const mlyToken = () => { try { return localStorage.getItem('rp_mly') || ''; } catch(e){ return ''; } };
+let flats = [], svColour = null;
+let searchWait = null, dbgW = null;
+const pubKeys = new Map();               // gap key -> 'pending' | 'done'
+function noteSvColour(cv, p){
+  try {
+    const t = document.createElement('canvas'); t.width = 64; t.height = 16; const x = t.getContext('2d');
+    x.drawImage(cv, 0, cv.height * 0.42, cv.width, cv.height * 0.2, 0, 0, 64, 16);
+    const d = x.getImageData(0, 0, 64, 16).data; let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4){ if (d[i+3] < 200) continue; r += d[i]; g += d[i+1]; b += d[i+2]; n++; }
+    if (n < 50) return; const c = [r/n, g/n, b/n];
+    svColour = svColour ? svColour.map((v, k) => v * 0.8 + c[k] * 0.2) : c;
+  } catch(e){}
+}
+function routeProject(ll, iGuess){
+  let best = null; const i0 = Math.max(0, iGuess - 40), i1 = Math.min(pts.length - 1, iGuess + 40);
+  for (let i = i0; i <= i1; i++){
+    const e = enu(pts[i], ll), h = rad(heads[i]);
+    const along = e[0]*Math.sin(h) + e[1]*Math.cos(h), lat = Math.abs(e[0]*Math.cos(h) - e[1]*Math.sin(h));
+    const score = Math.abs(along) + lat;
+    if (!best || score < best.score) best = {score, m: dist[i] + along, lat};
+  }
+  return best;
+}
+const ROADISH = /\b(road|rd|lane|way|street|st|avenue|drive|roundabout|junction|bridge|motorway|approach|towards|looking|entrance|exit|parkway|grove|close|crescent|hill|bypass|interchange|slip|dual carriageway|[ABM]\d{1,4})\b/i;
+const NOT_ROAD = /aircraft|airbus|boeing|jet\b|gulfstream|falcon|bombardier|cessna|embraer|plane|helicopter|interior|inside|church interior|portrait|logo|map of|diagram/i;
+function analysePhoto(img, src){
+  const w = 160, h = Math.max(40, Math.round(160 * img.naturalHeight / img.naturalWidth));
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d'); x.drawImage(img, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, L = new Float32Array(w*h); let sum = 0;
+  for (let i = 0; i < w*h; i++){ L[i] = 0.299*d[i*4] + 0.587*d[i*4+1] + 0.114*d[i*4+2]; sum += L[i]; }
+  const mean = sum / (w*h) / 255;
+  let lv = 0, lm = 0, n = 0;
+  for (let y = 1; y < h-1; y++) for (let xx = 1; xx < w-1; xx++){ const i = y*w + xx, lap = 4*L[i] - L[i-1] - L[i+1] - L[i-w] - L[i+w]; lm += lap; lv += lap*lap; n++; }
+  lm /= n; const sharp = lv/n - lm*lm;
+  // bonnet / dashboard: flat, featureless rows at the bottom of dashcam shots
+  let crop = 1;
+  if (src === 'mly'){ for (let y = h - 1; y > h * 0.72; y--){ let a = 0, a2 = 0; for (let xx = 0; xx < w; xx++){ const v = L[y*w + xx]; a += v; a2 += v*v; } const sd = Math.sqrt(Math.max(0, a2/w - (a/w)**2)); if (sd > 14) break; crop = y / h; } }
+  // sky share: bright, smooth top half pointing at the sky is not useful
+  let sky = 0; for (let y = 0; y < h * 0.5; y++) for (let xx = 0; xx < w; xx++){ if (L[y*w + xx] > 200) sky++; } sky /= (w * h * 0.5);
+  // average colour of the middle band, for colour matching
+  let r = 0, g = 0, b = 0, k = 0; for (let y = Math.floor(h*0.35); y < h*0.7; y++) for (let xx = 0; xx < w; xx++){ const i = (y*w + xx)*4; r += d[i]; g += d[i+1]; b += d[i+2]; k++; }
+  const ok = mean > 0.13 && mean < 0.9 && sharp > 120 && sky < 0.85;
+  return {ok, mean, sharp, crop, rgb: [r/k, g/k, b/k], why: !ok ? (mean <= 0.13 ? 'too dark' : mean >= 0.9 ? 'washed out' : sharp <= 120 ? 'blurry' : 'mostly sky') : ''};
+}
+function gainFor(rgb){
+  if (!svColour) return [1, 1, 1];
+  return rgb.map((v, k) => Math.max(0.75, Math.min(1.35, Math.pow(svColour[k] / Math.max(8, v), 0.7))));
+}
+async function fetchMapillary(a, b){
+  const tok = mlyToken(); if (!tok) return [];
+  const out = [];
+  for (let s = a; s < b; s += 600){
+    const seg = []; for (let m = s; m <= Math.min(b, s + 600); m += 30) seg.push(posAt(m).ll);
+    const la = seg.map(q => q[0]), lo = seg.map(q => q[1]), pad = 0.0004;
+    const bbox = [Math.min(...lo) - pad, Math.min(...la) - pad, Math.max(...lo) + pad, Math.max(...la) + pad].map(v => v.toFixed(6)).join(',');
+    try {
+      const j = await fetch(`https://graph.mapillary.com/images?access_token=${encodeURIComponent(tok)}&fields=id,is_pano,computed_compass_angle,compass_angle,computed_geometry,geometry,thumb_1024_url,thumb_2048_url,captured_at,camera_type,camera_parameters,width,height,creator&bbox=${bbox}&limit=400`).then(r => r.json());
+      for (const im of (j.data || [])){
+        const g = im.computed_geometry || im.geometry; if (!g) continue;
+        out.push({src: 'mly', id: im.id, ll: [g.coordinates[1], g.coordinates[0]], hd: im.computed_compass_angle ?? im.compass_angle, pano: !!im.is_pano || im.camera_type === 'spherical' || im.camera_type === 'equirectangular',
+          url: im.is_pano ? im.thumb_2048_url : (im.thumb_2048_url || im.thumb_1024_url), w: im.width, h: im.height,
+          fovH: (im.camera_parameters && im.camera_parameters[0] > 0.2) ? 2 * deg(Math.atan(0.5 / im.camera_parameters[0])) : 70,
+          date: im.captured_at, credit: 'Mapillary' + (im.creator && im.creator.username ? ' / ' + im.creator.username : '')});
+      }
+    } catch(e){}
+  }
+  return out;
+}
+async function fetchCommons(a, b){
+  const out = [], seen = new Set(), ms = []; for (let m = a; m <= b; m += 220) ms.push(m);
+  const js = await Promise.all(ms.map(m => { const ll = posAt(m).ll; return fetch(`https://commons.wikimedia.org/w/api.php?action=query&generator=geosearch&ggscoord=${ll[0]}|${ll[1]}&ggsradius=150&ggsnamespace=6&ggslimit=25&prop=imageinfo|revisions&iiprop=url|size|extmetadata&iiextmetadatafilter=Artist|LicenseShortName|DateTimeOriginal&iiurlwidth=1280&rvprop=content&rvslots=main&format=json&origin=*`).then(r => r.json()).catch(() => ({})); }));
+  for (const j of js){
+    try {
+      for (const pg of Object.values((j.query && j.query.pages) || {})){
+        if (seen.has(pg.pageid)) continue; seen.add(pg.pageid);
+        const t = pg.revisions && pg.revisions[0].slots.main['*'] || '', ii = pg.imageinfo && pg.imageinfo[0]; if (!ii) continue;
+        const loc = t.match(/\{\{\s*(?:Location|Camera location)(?: dec)?\s*\|([^}]*)\}\}/i); if (!loc) continue;
+        const hm = loc[1].match(/heading:\s*([0-9.]+|N|NE|E|SE|S|SW|W|NW|NNE|ENE|ESE|SSE|SSW|WSW|WNW|NNW)/i); if (!hm) continue;
+        const card = {N:0,NNE:22.5,NE:45,ENE:67.5,E:90,ESE:112.5,SE:135,SSE:157.5,S:180,SSW:202.5,SW:225,WSW:247.5,W:270,WNW:292.5,NW:315,NNW:337.5};
+        const hd = isNaN(+hm[1]) ? card[hm[1].toUpperCase()] : +hm[1];
+        const nums = loc[1].split('|').map(v => v.trim());
+        let lat, lon;
+        if (nums.length >= 8 && /[NS]/i.test(nums[3])){ lat = (+nums[0] + nums[1]/60 + nums[2]/3600) * (/S/i.test(nums[3]) ? -1 : 1); lon = (+nums[4] + nums[5]/60 + nums[6]/3600) * (/W/i.test(nums[7]) ? -1 : 1); }
+        else { lat = +nums[0]; lon = +nums[1]; }
+        if (!isFinite(lat) || !isFinite(lon)) continue;
+        const title = pg.title.replace(/^File:/, '');
+        if (!ROADISH.test(title) || NOT_ROAD.test(title)) continue;
+        const md = ii.extmetadata || {}, strip = v => String(v && v.value || '').replace(/<[^>]+>/g, '').trim();
+        out.push({src: 'wc', id: pg.pageid, ll: [lat, lon], hd, pano: false, url: ii.thumburl, w: ii.thumbwidth, h: ii.thumbheight, fovH: 62,
+          date: strip(md.DateTimeOriginal), credit: (strip(md.Artist) || 'Wikimedia Commons') + ', ' + (strip(md.LicenseShortName) || 'CC') + ' (Wikimedia Commons)'});
+      }
+    } catch(e){}
+  }
+  return out;
+}
+async function fillGap(a, b, key){
+  const iGuess = m => Math.round(m / 10);
+  const [c1, c2] = await Promise.all([fetchMapillary(a, b), fetchCommons(a, b)]); let cands = [...c1, ...c2];
+  const picked = [];
+  for (const c of cands){
+    const pr = routeProject(c.ll, iGuess((a + b) / 2)); if (!pr) continue;
+    const pr2 = routeProject(c.ll, iGuess(pr.m)); c.m = pr2.m; c.lat = pr2.lat;
+    if (c.m < a - 15 || c.m > b + 15) continue;
+    if (c.lat > (c.src === 'mly' ? 20 : 45)) continue;
+    const rh = posAt(Math.max(0, Math.min(totalM, c.m))).hd;
+    c.hdErr = c.hd == null ? 999 : Math.abs(angDiff(c.hd, rh));
+    if (!c.pano && c.hdErr > (c.src === 'mly' ? 35 : 45)) continue;
+    const age = c.date ? (Date.now() - new Date(c.date).getTime()) / 3.15e10 : 15;
+    c.score = (c.src === 'mly' ? 0 : 25) + (c.pano ? -10 : 0) + c.hdErr * 0.4 + c.lat * 0.6 + Math.max(0, age) * 1.5;
+    picked.push(c);
+  }
+  // one photo per ~14 m of road, best score wins
+  picked.sort((x, y) => x.score - y.score);
+  const chosen = []; for (const c of picked){ if (chosen.every(o => Math.abs(o.m - c.m) > 14)) chosen.push(c); }
+  chosen.sort((x, y) => x.m - y.m);
+  let accepted = 0;
+  const loadImg = c => new Promise(res => { const im = new Image(); im.crossOrigin = 'anonymous'; im.onload = () => res(im); im.onerror = () => res(null); im.src = c.url; setTimeout(() => res(null), 7000); });
+  const list = chosen.slice(0, 80), imgs = new Map();
+  for (let k = 0; k < list.length; k += 6) await Promise.all(list.slice(k, k + 6).filter(c => !c.pano).map(async c => imgs.set(c, await loadImg(c))));
+  for (const c of list){
+    if (c.pano){ const p = {id: 'mly:' + c.id, ll: c.ll, ch: c.hd || 0, url: c.url, m: c.m, pub: true, credit: c.credit}; if (!panos.has(p.id)){ panos.set(p.id, p); chain.push(p); chain.sort((x, y) => x.m - y.m); useKey = ''; accepted++; } continue; }
+    const img = imgs.get(c);
+    if (!img) continue;
+    let an; try { an = analysePhoto(img, c.src); } catch(e){ continue; }
+    if (!an.ok){ c.rejected = an.why; continue; }
+    flats.push({m: c.m, hd: c.hd, w: img.naturalWidth, h: img.naturalHeight, crop: an.crop, fovH: c.fovH, gain: gainFor(an.rgb), rgb: an.rgb, img, tex: null, credit: c.credit, src: c.src});
+    flats.sort((x, y) => x.m - y.m); accepted++;
+  }
+  pubKeys.set(key, 'done');
+  return accepted;
+}
+function scanGaps(m){
+  if (!pts.length || !lookedUp(Math.max(0, m - 20), Math.min(totalM, m + 500))) return;
+  const g = chain.filter(p => !p.pub && p.m > m - 150 && p.m < m + 700);
+  const edges = [];
+  if (!g.length){ const b0 = Math.floor(Math.max(0, m - 50) / 600) * 600; edges.push([b0, Math.min(totalM, b0 + 600)]); if (b0 + 600 < totalM) edges.push([b0 + 600, Math.min(totalM, b0 + 1200)]); }
+  else {
+    if (g[0].m - Math.max(0, m - 150) > 60 && g[0].m > 60) edges.push([Math.max(0, g[0].m - 600), g[0].m]);
+    for (let k = 1; k < g.length; k++) if (g[k].m - g[k-1].m > 60) edges.push([g[k-1].m, g[k].m]);
+  }
+  for (const [a, b] of edges){
+    const key = Math.round(a / 40) + ':' + Math.round(b / 40);
+    if (pubKeys.has(key)) continue;
+    pubKeys.set(key, performance.now()); fillGap(a, b, key).catch(() => pubKeys.set(key, 'done'));
+  }
+}
+function gapPending(a, b){ const now = performance.now(); for (const [k, v] of pubKeys){ if (typeof v !== 'number' || now - v > 4000) continue; const [x, y] = k.split(':').map(n => +n * 40); if (x <= b && y >= a) return true; } return false; }
+function flatWeight(f, m){ const d = m - f.m; if (d < -32 || d > 38) return 0; if (d < -16) return (d + 32) / 16; if (d > 22) return (38 - d) / 16; return 1; }
+function flatXform(f, W, H){
+  const a = W / H, z = 1 + Math.max(0, Math.min(0.4, (mPos - (f.m - 32)) / 140));
+  let sy = f.crop / z, sx = sy * a * f.h / f.w;
+  if (sx > 1 / z){ sx = 1 / z; sy = sx * f.w / (a * f.h); }
+  let cx = 0.5 + angDiff(f.hd, camHd + lookYaw) / f.fovH, cy = 0.5 * f.crop + 0.05 * sy;
+  cx = Math.max(sx / 2, Math.min(1 - sx / 2, cx)); cy = Math.max(sy / 2, Math.min(f.crop - sy / 2, cy));
+  return [sx, sy, cx, cy];
 }
 
 // ---- Playback state ----
@@ -490,8 +669,10 @@ let mPos = 0, curV = 0, camHd = null, lookYaw = 0, lookPitch = 0, dragging = fal
 function seek(m){ mPos = Math.max(0, Math.min(totalM, m)); camHd = null; curV = 0; ensureAhead(mPos, 0); updateAt(mPos); }
 function lookedUp(m0, m1){ for (let i = Math.max(0, Math.floor(m0/10)); i <= Math.min(pts.length - 1, Math.ceil(m1/10)); i++) if (!resolved.has(i)) return false; return true; }
 function ensureAhead(m, v){
-  const i0 = Math.max(0, Math.floor(m / 10) - 3), i1 = Math.min(pts.length - 1, Math.ceil((m + 400 + v * 15) / 10));
+  const [pa, pb] = pair(m), noneAhead = !pb || pb.m <= m;
+  const i0 = Math.max(0, Math.floor(m / 10) - 3), i1 = Math.min(pts.length - 1, Math.ceil((m + (noneAhead ? 2500 : 400) + v * 15) / 10));
   for (let i = i0; i <= i1; i++) panoFor(i);
+  for (const q of [pa, pb]) if (q && !q.texP){ try { loadTex(q); } catch(e){} }      // the photos either side of the camera, however far
   const hi = m + Math.max(90, v * 7), lo = m - 40;
   let busy = loadingNow; const use = new Set(usable());
   for (const p of chain){
@@ -522,24 +703,36 @@ function frame(now){
   if (!gl || !fine.length || !pts.length) return;
   resize();
   let [A, B] = pair(mPos);
-  // --- advance the camera (smooth acceleration, waits only if data truly isn't there yet)
-  const target = playing ? speedMS(mPos) : 0;
+  // A stretch with no Street View (or the bit before the first photo) is skipped in about 1.5 s
+  const gapOf = (a, b) => (a && b && a !== b) ? b.m - a.m : (b && b.m > mPos + 40 ? b.m - mPos : 0);
+  let inGap = gapOf(A, B) > 80;
+  let target = playing ? speedMS(mPos) : 0;
+  const coverHere = flats.reduce((mx, f) => Math.max(mx, f.tex || f.img ? flatWeight(f, mPos) : 0), 0);
+  let searching = inGap && gapPending(A ? A.m : 0, B ? B.m : mPos + 600);
+  if (searching){ const gk = (A ? Math.round(A.m) : -1) + ':' + (B ? Math.round(B.m) : -1); if (!searchWait || searchWait.k !== gk) searchWait = {k: gk, t: now}; if (now - searchWait.t > 4000) searching = false; }
+  if (playing && inGap && !searching && coverHere < 0.05){
+    const nextF = flats.find(f => f.m - 32 > mPos);
+    const goal = Math.min(B && B.m > mPos ? B.m : 1e12, nextF ? nextF.m - 32 : 1e12);
+    if (goal < 1e12) target = Math.max(target, Math.min(260, (goal - mPos) / 1.5 + 8));
+  }
   let waiting = false;
   if (playing){
     const needOk = lookedUp(mPos, mPos + 60);
     const bReady = !B || B.tex || B.m > mPos + 25;
-    const aReady = !A || A.tex || !B || B.tex;
-    if (!needOk || !bReady || !aReady) waiting = true;
+    const aReady = !A || A.tex || inGap || !B || B.tex;
+    if (!needOk || !bReady || !aReady || searching) waiting = true;
+    dbgW = [needOk, bReady, aReady, searching, inGap, A ? Math.round(A.m) : null, B ? Math.round(B.m) : null];
   }
-  curV += ((waiting ? 0 : target) - curV) * Math.min(1, dt * (waiting ? 6 : 1.8));
+  curV += ((waiting ? 0 : target) - curV) * Math.min(1, dt * (waiting ? 6 : inGap ? 5 : 1.8));
   if (playing){
     mPos = Math.min(totalM, mPos + curV * dt);
     if (mPos >= totalM - 0.5){ stop(); }
   }
   waitSince = waiting ? (waitSince || now) : 0;
   $('loading').style.display = waitSince && now - waitSince > 350 ? 'block' : 'none';
-  if (now - lastUI > 120 || !playing){ ensureAhead(mPos, curV); }
+  if (now - lastUI > 120 || !playing){ ensureAhead(mPos, curV); scanGaps(mPos); }
   [A, B] = pair(mPos);
+  inGap = gapOf(A, B) > 80;
   // --- camera pose
   const pp = posAt(mPos);
   if (camHd === null) camHd = pp.hd;
@@ -549,16 +742,41 @@ function frame(now){
   let fovY = rad(62); if (aspect < 1.2) fovY = 2 * Math.atan(Math.tan(rad(75) / 2) / aspect);
   gl.viewport(0, 0, W, H);
   const cam = pp.ll;
-  const ea = A ? enu(cam, A.ll) : [0,0], eb = B ? enu(cam, B.ll) : [0,0];
+  let ea = A ? enu(cam, A.ll) : [0,0], eb = B ? enu(cam, B.ll) : [0,0];
   const near = Math.min(A ? Math.hypot(ea[0], ea[1]) : 1e9, B ? Math.hypot(eb[0], eb[1]) : 1e9);
-  const satW = Math.min(1, Math.max(0, (near - 18) / 27));
-  if (near > 12 || !B || B.m - mPos > 40) ensureSat(cam);
+  const anyTex = (A && A.tex) || (B && B.tex);
+  const satW = 0;                                   // aerial imagery is only a last-resort backdrop
+  if (!anyTex) ensureSat(cam);
   const [cpx, cpy] = merc(cam, sat.z), mpp = 156543.03392 * Math.cos(rad(cam[0])) / 2**sat.z;
   gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, sat.tex || blank);
   gl.uniform1f(U.sOk, sat.tex ? 1 : 0); gl.uniform1f(U.satW, satW);
   gl.uniform2f(U.sOff, (cpx - sat.X0) / sat.W, (cpy - sat.Y0) / sat.W); gl.uniform1f(U.sScale, 1 / (mpp * sat.W));
   let w = 0;
   if (A && B && A !== B){ w = Math.min(1, Math.max(0, (mPos - A.m) / Math.max(0.5, B.m - A.m))); }
+  // public photos: pick the two strongest for this spot, fit them to the frame and blend
+  const act = flats.map(f => [f, flatWeight(f, mPos)]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]).slice(0, 2);
+  let fw = [0, 0];
+  act.forEach(([f, wt], k) => {
+    if (!f.tex) f.tex = makeTex(f.img);
+    gl.activeTexture(k ? gl.TEXTURE4 : gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_2D, f.tex);
+    const T = flatXform(f, W, H);
+    gl.uniform4f(k ? U.f2T : U.f1T, T[0], T[1], T[2], T[3]); gl.uniform1f(k ? U.f2C : U.f1C, f.crop);
+    gl.uniform3f(k ? U.f2G : U.f1G, f.gain[0], f.gain[1], f.gain[2]);
+    fw[k] = wt;
+  });
+  const svHere = !inGap && anyTex && near < 30;
+  if (act.length === 2){ const s = fw[0] + fw[1]; fw = [Math.min(1, s), fw[1] / s]; }   // cross-dissolve between two photos
+  if (svHere){ fw = fw.map(v => v * Math.max(0, Math.min(1, (near - 12) / 20))); }
+  gl.uniform1f(U.f1W, fw[0]); gl.uniform1f(U.f2W, fw[1]);
+  for (const f of flats) if (f.tex && Math.abs(f.m - mPos) > 300){ gl.deleteTexture(f.tex); f.tex = null; }
+  const credit = act.length && fw[0] > 0.3 ? act[0][0].credit : (A && A.pub && near < 30 ? A.credit : '');
+  if ($('credit').textContent !== (credit ? 'Photo: ' + credit : '')) $('credit').textContent = credit ? 'Photo: ' + credit : '';
+  $('credit').style.display = credit ? 'block' : 'none';
+  if (inGap){
+    // during a skip, show each photo from where it was taken and dissolve between them
+    const f = (A && B && A !== B) ? w : 1; w = f < 0.35 ? 0 : f > 0.65 ? 1 : (f - 0.35) / 0.3; w = w * w * (3 - 2 * w);
+    ea = [0, 0]; eb = [0, 0];
+  }
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, (A && A.tex) || blank);
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, (B && B.tex) || blank);
   gl.uniform1f(U.chA, A ? A.ch : 0); gl.uniform1f(U.chB, B ? B.ch : 0);
@@ -568,12 +786,16 @@ function frame(now){
   gl.uniform1f(U.fovY, fovY); gl.uniform1f(U.aspect, aspect); gl.uniform1f(U.w, w);
   gl.uniform1f(U.wall, SPEEDS[spIdx][0] >= 40 ? 14 : 9); gl.uniform1f(U.camH, 2.5);
   gl.drawArrays(gl.TRIANGLES, 0, 3);
-  $('noSv').style.display = near > 40 ? 'block' : 'none';
+  if (searching && playing){ $('noSv').textContent = 'No Street View here: finding public photos…'; $('noSv').style.display = 'block'; }
+  else if (inGap && fw[0] > 0.3){ $('noSv').textContent = 'No Street View here: public photo, matched to the drive'; $('noSv').style.display = 'block'; }
+  else if (inGap && playing){ $('noSv').textContent = 'No Street View or public photos for ' + fmt(gapOf(A, B)) + ': skipping ahead'; $('noSv').style.display = 'block'; }
+  else if (!anyTex && !waiting){ $('noSv').textContent = 'No Street View here: skipping to the next view'; $('noSv').style.display = 'block'; }
+  else $('noSv').style.display = 'none';
   if (now - lastUI > 120){ lastUI = now; updateAt(mPos); }
 }
 requestAnimationFrame(frame);
 window.__rpPanos = () => [...panos.values()].map(p => [p.id.slice(0,6), p.i, Math.round(p.m), chain.includes(p), Math.round(dist[p.i])]);
-window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length, near: chain.filter(p => Math.abs(p.m - mPos) < 300).map(p => [Math.round(p.m), !!p.texP, !!p.tex, p.err || '']), lastErr});
+window.__rpDebug = () => ({mPos, curV, playing, chain: chain.length, tex: chain.filter(p => p.tex).length, resolved: resolved.size, svc: !!svc, loadingNow, pts: pts.length, dbgW, keys: [...pubKeys].map(([k, v]) => k + '=' + (typeof v === 'number' ? 'p' : v)), flats: flats.length, near: chain.filter(p => Math.abs(p.m - mPos) < 300).map(p => [Math.round(p.m), !!p.texP, !!p.tex, p.err || '']), lastErr});
 
 // look around by dragging
 glc.addEventListener('pointerdown', e => { dragging = true; glc.setPointerCapture(e.pointerId); });
@@ -588,6 +810,9 @@ $('fwd').onclick = () => seek(mPos + 25);
 $('back').onclick = () => seek(mPos - 25);
 $('scrub').oninput = e => seek(+e.target.value * 10);
 $('goBtn').onclick = plan;
+function showMly(){ const t = mlyToken(); $('mlyState').textContent = t ? 'Mapillary photos: on (token saved in this browser).' : 'Mapillary photos: off. Wikimedia Commons photos are still used.'; $('srcBox').open = !t; }
+$('mlySave').onclick = () => { const v = $('mlyTok').value.trim(); if (v && !/^MLY\|\d+\|[A-Za-z0-9]+$/.test(v)){ $('mlyState').textContent = 'That does not look like a Mapillary client token (MLY|…|…).'; return; } try { v ? localStorage.setItem('rp_mly', v) : localStorage.removeItem('rp_mly'); } catch(e){} $('mlyTok').value = ''; pubKeys.clear(); showMly(); };
+showMly();
 // Phone layout: sign over the video, controls in a bar along its bottom edge
 const phone = matchMedia('(max-width: 820px), (max-height: 520px)');
 const movers = [['signBox','hud'], ['scrub','bar'], ['ctrlRow','bar']].map(([id, to]) => { const el = $(id), ph = document.createComment(id); el.before(ph); return {el, ph, to}; });
